@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GOATA GPT</title>
+  <meta name="description" content="Ranked 1v1 GOATA-offs. Move like the greats.">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;400;500;600;700;800;900&family=Doto:wght@700;800;900&family=Hanken+Grotesk:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" type="image/png" href="/brand/favicon.png">
+  <link rel="preload" as="fetch" href="/athletes/manifest.json" crossorigin>
+  <meta name="theme-color" content="#040A1C">
+</head>
+<body>
+  <header class="top">
+    <a href="#/" class="logo" aria-label="GOATA GPT home"><img src="/brand/logo.png" alt="GOATA GPT" width="1400" height="332"></a>
+    <nav>
+      <a href="#/" data-nav="">Home</a>
+      <a href="#/arena" data-nav="arena">Arena</a>
+      <a href="#/ranked" data-nav="ranked">Ranked</a>
+      <a href="#/ladder" data-nav="ladder">Ladder</a>
+      <a href="#/guide" data-nav="guide">Guide</a>
+    </nav>
+    <a href="#/me" class="me-chip" id="meChip">Sign in</a>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <div class="ticker" aria-label="Leaderboard"><span class="live">Live ladder</span><div class="ticker-track" id="ticker"></div></div>
+  <script src="/socket.io/socket.io.min.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

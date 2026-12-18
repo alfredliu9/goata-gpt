@@ -1,0 +1,433 @@
+import { Tracker, trackFile, loadPose } from './pose.js';
+import { BodyHUD, PILLAR_PARTS, fitCanvas } from './hud.js';
+import { initFx, onFrame, progress, enhance, countUp, scrollTop, pixelWipe } from './fx.js';
+import { Jumbotron, readouts } from './jumbotron.js';
+import { RANKS, rankFor, eloUpdate } from '/shared/ranks.js';
+import { PILLARS, WOATA } from '/shared/analysis.js';
+import { synthPose } from '/shared/synth.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const view = $('#view');
+const S = { token: localStorage.getItem('goata.token'), me: null, config: null, cleanup: [] };
+const on = fn => S.cleanup.push(fn);
+
+// GOATA exemplars cited by GOATA coaches/sources (see guide). Names only — no likenesses.
+const GOATS = [['Michael Jordan', 'NBA'], ['Usain Bolt', 'Sprint'], ['Serena Williams', 'Tennis'], ['Kobe Bryant', 'NBA'], ['Roger Federer', 'Tennis'],
+  ['Muhammad Ali', 'Boxing'], ['Tom Brady', 'NFL'], ['Pelé', 'Football'], ['Ida Keeling', '100-yr sprinter'], ['Barry Sanders', 'NFL'], ['Martina Navratilova', 'Tennis'], ['Nolan Ryan', 'MLB']];
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', ...(S.token && { authorization: `Bearer ${S.token}` }) } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || `Request failed (${r.status})`), { status: r.status });
+  return j;
+}
+function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>${u.elo}</i>` : 'Sign in'; }
+const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.name)}</span>`;
+
+// ---------- router ----------
+const routes = { '': home, arena, ranked, ladder, guide, me: profile };
+let booted = false, gen = 0;
+async function route() {
+  if (booted) return pixelWipe(render);
+  booted = true; return render();
+}
+async function render() {
+  const my = ++gen;
+  S.cleanup.splice(0).forEach(fn => { try { fn(); } catch {} });
+  const name = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
+  document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === name));
+  view.innerHTML = ''; view.className = ''; scrollTop();
+  try { await (routes[name] || home)(view); } catch (e) { if (my === gen) view.innerHTML = `<div class="page"><div class="glass pcard err">${esc(e.message)}</div></div>`; }
+  if (my !== gen) return; // a newer navigation took over while this page was loading
+  void view.offsetWidth; view.className = 'view-in';
+  on(enhance(view));
+  view.focus({ preventScroll: true });
+}
+addEventListener('hashchange', () => { booted = true; route(); });
+
+// ---------- hero figure (synthetic walker rendered through the live HUD) ----------
+function figure(canvas, { yaw, dissolve = () => 0, highlight = () => null, cx = 0.5, readout = false }) {
+  const hud = new BodyHUD(canvas, { readout, prints: true });
+  return onFrame(t => {
+    fitCanvas(canvas);
+    const W = canvas.width, H = canvas.height, K = H * 0.43, X = W * (typeof cx === "function" ? cx() : cx), Y = H * 0.5;
+    const w = synthPose(t / 1000, { good: true, face: yaw(t) });
+    const n = w.map(p => { const s = 1 / (1 + p[2] * 0.35); return { x: (X + p[0] * K * s) / W, y: (Y + p[1] * K * s) / H, visibility: p[3] }; });
+    hud.dissolve = dissolve(); hud.highlight = highlight();
+    hud.draw(n, t);
+  });
+}
+
+/** Animated 'searching for body' reticle on an idle camera canvas. Returns a disposer. */
+function idleScan(canvas) { const hud = new BodyHUD(canvas); const off = onFrame(t => { fitCanvas(canvas); hud.draw(null, t); }); return () => { off(); canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height); }; }
+
+// ---------- views ----------
+async function home(root) {
+  const keys = Object.keys(PILLARS);
+  const athletes = await fetch('/athletes/manifest.json').then(r => (r.ok ? r.json() : [])).catch(() => []);
+  root.innerHTML = `
+  <section class="jumbo" aria-label="GOATA GPT movement scans of GOATA-cited athletes">
+    <canvas id="jbImg"></canvas><div class="shade"></div><canvas id="jbHud"></canvas>
+    <div class="copy">
+      <h1 class="mega split">Move like the greats.</h1>
+      <p class="lede" style="margin-top:22px">Match with a stranger, walk away and back, and let GOATA GPT judge who moves more like the GOATs.</p>
+      <div class="row"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>
+    </div>
+    ${athletes.length ? `<aside class="board"><div class="who" id="bWho"></div><div class="what" id="bWhat"></div><div class="rows" id="bRows"></div><div class="status" id="bStatus"></div><div class="credit" id="bCredit"></div></aside>
+    <div class="channels" id="chan">${athletes.map((a, i) => `<button data-i="${i}"><small>CH ${String(i + 1).padStart(2, '0')}</small>${esc(a.name)}<i></i></button>`).join('')}</div>` : ''}
+  </section>
+
+  <section class="scan" id="scan"><div class="sticky">
+    <div class="floor"></div><div class="ghost" id="pg" aria-hidden="true">01</div><canvas id="scanCv"></canvas>
+    <div class="meta"><div class="count led"><span id="pi">01</span><span> / ${keys.length}</span></div>
+      <h2 class="pname" id="pn"></h2><p class="cue" id="pc"></p></div>
+    <div class="rail" id="rail">${keys.map(() => '<i></i>').join('')}</div>
+  </div></section>
+
+  <section class="ladder-strip">
+    <div class="head"><h2 class="big" data-reveal>Eight ranks.<br>One ladder.</h2><a class="pill" data-reveal href="#/ranked">See the ELO math</a></div>
+    <div class="rungs">${RANKS.map((r, i) => `<div class="rung" style="--c:${r.color}"><div class="bars">${Array.from({ length: i + 1 }, (_, k) => `<i style="height:${18 + k * 7}px"></i>`).join('')}</div><div><b>${r.name}</b><div class="led">${Number.isFinite(r.min) ? r.min : 0}+</div></div></div>`).join('')}</div>
+  </section>
+
+  <section class="final"><div>
+    <h2 class="mega" data-reveal>Your move.</h2>
+    <div data-reveal style="--i:2;margin-top:44px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>
+  </div></section>`;
+
+  if (athletes.length) {
+    const chans = [...$('#chan').children];
+    const set = (id, v) => { const el = $(id); if (el.textContent !== v) el.textContent = v; };
+    let rows = [], shownRows = 0;
+    const jb = new Jumbotron($('#jbImg'), $('#jbHud'), athletes, {
+      onChange: (i, a) => {
+        chans.forEach((c, k) => { c.classList.toggle('on', k === i); c.querySelector('i').style.width = '0'; });
+        set('#bWho', a.name); set('#bWhat', `${a.sport}. Cited by GOATA coaches.`);
+        $('#bCredit').innerHTML = `Photo: ${esc(a.credit)}, <a href="${esc(a.page)}" target="_blank" rel="noopener">${esc(a.license)}</a>`;
+        rows = readouts(a.lm, a.w, a.h); shownRows = 0;
+        $('#bRows').innerHTML = rows.map(([k]) => `<div class="r"><span>${k}</span><b>--</b></div>`).join('');
+      },
+      onTick: (p, reveal, phase) => {
+        chans[jb.i].querySelector('i').style.width = `${p * 100}%`;
+        set('#bStatus', phase === 'acquire' ? 'Acquiring subject' : phase === 'scan' ? 'Scanning 33 points' : 'Locked on');
+        const want = reveal < 0.7 ? 0 : Math.min(rows.length, Math.ceil(((reveal - 0.7) / 0.3) * rows.length + 0.01));
+        while (shownRows < want) { const [, v, u] = rows[shownRows]; const b = $('#bRows').children[shownRows].querySelector('b'); countUp(b, v, 700, 0, u); shownRows++; }
+      },
+    });
+    jb.go(0);
+    chans.forEach(c => (c.onclick = () => jb.go(+c.dataset.i)));
+    on(onFrame(t => jb.draw(t)));
+  }
+
+  const scan = $('#scan'), sp = () => progress(scan);
+  let idx = -1;
+  on(figure($('#scanCv'), { yaw: t => sp() * Math.PI * 2 + 0.6, highlight: () => PILLAR_PARTS[keys[Math.max(0, idx)]], cx: () => (innerWidth < 900 ? 0.5 : 0.68), readout: true }));
+  const rail = [...$('#rail').children];
+  on(onFrame(() => {
+    const i = Math.min(keys.length - 1, Math.floor(sp() * keys.length));
+    if (i === idx) return;
+    idx = i; const pl = PILLARS[keys[i]];
+    $('#pi').textContent = $('#pg').textContent = String(i + 1).padStart(2, '0');
+    for (const [id, txt] of [['pn', pl.label], ['pc', pl.cue]]) { const el = $('#' + id); el.textContent = txt; el.classList.remove('swap'); void el.offsetWidth; el.classList.add('swap'); }
+    rail.forEach((r, k) => { r.classList.toggle('on', k === i); r.classList.toggle('done', k < i); });
+  }));
+}
+
+async function ranked(root) {
+  const me = S.me;
+  root.innerHTML = `<div class="page">
+    <h1 class="big split">How your rating moves.</h1>
+    <p class="lede" style="margin-top:20px">Every GOATA-off is rated with ELO, the system chess and esports use. Beat someone rated above you and you climb fast. Lose to someone below you and it stings.</p>
+    <div class="calc">
+      <div>
+        <h3 class="mid">Try a matchup</h3>
+        <label for="ra">Your rating <b id="raV"></b></label><input type="range" id="ra" min="600" max="2200" step="10" value="${me?.elo ?? 1000}">
+        <label for="rb">Opponent rating <b id="rbV"></b></label><input type="range" id="rb" min="600" max="2200" step="10" value="1150">
+        <label for="gp">Your matches played <b id="gpV"></b></label><input type="range" id="gp" min="0" max="30" step="1" value="${me?.games ?? 0}">
+      </div>
+      <div>
+        <div class="dim" style="font-size:13px">Your expected win chance</div>
+        <div class="odds" id="odds">50%</div>
+        <div class="deltas"><div><b id="dW" class="amber">+20</b>if you win</div><div><b id="dD">0</b>if you draw</div><div><b id="dL">-20</b>if you lose</div></div>
+      </div>
+    </div>
+    <div class="pgrid">
+      <div class="pcell"><span class="num">1000</span><div><h3 style="font-size:18px;margin-bottom:8px">Everyone starts here</h3><div class="dim" style="font-size:13px">New players start at 1000, the Walker rank.</div></div></div>
+      <div class="pcell"><span class="num">K 40</span><div><h3 style="font-size:18px;margin-bottom:8px">Your first 10 matches move fast</h3><div class="dim" style="font-size:13px">K is the maximum swing per match. It drops to 24 after ten matches so ratings settle.</div></div></div>
+      <div class="pcell"><span class="num">±1</span><div><h3 style="font-size:18px;margin-bottom:8px">Within one point is a draw</h3><div class="dim" style="font-size:13px">Final scores closer than 1 point split the result. Leaving mid-walk counts as a loss.</div></div></div>
+    </div>
+    <h2 class="mid" style="margin-top:72px">The formula</h2>
+    <div class="formula">expected = 1 / (1 + 10^((opponent − you) / 400))<br>new rating = rating + K × (result − expected)</div>
+    <p class="dim" style="font-size:13px;margin-top:12px">Result is 1 for a win, 0.5 for a draw and 0 for a loss. Your walk score itself never changes your rating directly; only who won.</p>
+    <h2 class="mid" style="margin-top:72px">Ranks</h2>
+    <div class="glass" style="margin-top:20px">${[...RANKS].reverse().map(r => `<div class="lrow"${me && rankFor(me.elo).name === r.name ? ' style="background:rgba(255,178,30,.07)"' : ''}><span class="led" style="color:var(--steel)">${Number.isFinite(r.min) ? r.min : 0}+</span>${rankBadge({ ...r, color: r.color })}<span></span><span class="dim" style="font-size:12px">${me && rankFor(me.elo).name === r.name ? 'You are here' : ''}</span></div>`).join('')}</div>
+    <div style="margin-top:56px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div></div>`;
+  const upd = () => {
+    const ra = +$('#ra').value, rb = +$('#rb').value, g = +$('#gp').value;
+    $('#raV').textContent = ra; $('#rbV').textContent = rb; $('#gpV').textContent = g;
+    $('#odds').textContent = `${Math.round(100 / (1 + 10 ** ((rb - ra) / 400)))}%`;
+    const d = s => eloUpdate(ra, rb, s, g, 99)[0] - ra, f = v => (v > 0 ? `+${v}` : `${v}`);
+    $('#dW').textContent = f(d(1)); $('#dD').textContent = f(d(0.5)); $('#dL').textContent = f(d(0));
+  };
+  ['#ra', '#rb', '#gp'].forEach(s => ($(s).oninput = upd)); upd();
+}
+
+function gate(root) {
+  root.innerHTML = `<div class="page gate"><div>
+    <div class="pix c">PLAYER ID</div><h1 class="big split" style="margin-top:16px">Pick a<br><em class="glow">handle.</em></h1>
+    <form id="gateForm"><input id="h" maxlength="20" autocomplete="off" placeholder="tripod_tom" required pattern="[A-Za-z0-9_.\\-]{3,20}" aria-label="Handle">
+      <button class="pill neon xl" type="submit" style="justify-content:center">Enter</button><div class="err" id="gateErr"></div>
+      <details class="dim"><summary class="pix" style="cursor:pointer">have a key?</summary><div style="display:flex;gap:8px;margin-top:10px"><input id="k" placeholder="paste key" aria-label="Account key"><button type="button" class="pill" id="useKey">Go</button></div></details>
+    </form></div></div>`;
+  enhance(root);
+  return new Promise(resolve => {
+    $('#gateForm').onsubmit = async e => {
+      e.preventDefault();
+      try { const { token, user } = await api('/api/users', { method: 'POST', body: JSON.stringify({ handle: $('#h').value.trim() }) }); S.token = token; localStorage.setItem('goata.token', token); setMe(user); resolve(); }
+      catch (err) { $('#gateErr').textContent = err.message; }
+    };
+    $('#useKey').onclick = async () => {
+      S.token = $('#k').value.trim();
+      try { setMe((await api('/api/me')).user); localStorage.setItem('goata.token', S.token); resolve(); }
+      catch { S.token = null; $('#gateErr').textContent = 'Key not recognised'; }
+    };
+  });
+}
+async function requireMe(root) { if (!S.me) await gate(root); root.innerHTML = ''; }
+
+async function openCamera(withAudio) {
+  const video = { width: { ideal: 960 }, height: { ideal: 1280 }, facingMode: 'user' };
+  try { return await navigator.mediaDevices.getUserMedia({ video, audio: withAudio }); }
+  catch (e) { if (withAudio) return navigator.mediaDevices.getUserMedia({ video, audio: false }); throw e; }
+}
+const camError = e => `<div><div class="pix" style="color:var(--red)">CAMERA BLOCKED</div><p class="dim" style="margin:8px 0 0">Allow camera access, then reload. (${esc(e.name || e.message)})</p></div>`;
+const phaseFor = p => (p < 0.45 ? ['Walk away', 'full body in frame'] : p < 0.58 ? ['Turn', 'easy'] : ['Walk back', 'toward camera']);
+
+async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000 }) {
+  for (let s = Math.ceil(countdownMs / 1000); s > 0; s--) { ov.innerHTML = `<div><b>${s}</b><small>STEP BACK</small></div>`; await sleep(1000); }
+  tracker.hud.reset();
+  const t0 = performance.now(); let lastPhase = '';
+  const tick = setInterval(() => {
+    const p = Math.min(1, (performance.now() - t0) / recordMs), [big, small] = phaseFor(p);
+    if (big !== lastPhase) { lastPhase = big; ov.innerHTML = `<div><b>${big}</b><small>${small.toUpperCase()}</small></div>`; }
+    bar.style.width = `${p * 100}%`;
+  }, 100);
+  try { return await tracker.record(recordMs, 0); } finally { clearInterval(tick); bar.style.width = '100%'; ov.innerHTML = ''; }
+}
+function frameChip(el, tracker) {
+  const iv = setInterval(() => { const ok = tracker.visible >= 0.85; el.className = `chip ${ok ? 'good' : 'bad'}`; el.textContent = ok ? '● BODY LOCKED' : '○ SHOW HEAD TO FEET'; }, 300);
+  on(() => clearInterval(iv));
+}
+
+function playerCard(p, { win, you, showElo = true } = {}) {
+  const d = (p.eloAfter ?? 0) - (p.eloBefore ?? 0);
+  return `<article class="glass pcard ${win ? 'win' : ''}" data-reveal>${win ? '<span class="crown">MORE TEXTBOOK</span>' : ''}
+    <div class="pix ${you ? 'c' : ''}">${esc(p.handle || 'you')}${you ? ' · YOU' : ''}</div>
+    <div class="scorebig" data-count="${p.final}">0</div>
+    <div class="pix v">${esc(p.tier || 'NO READ')}${showElo && !p.ghost && p.eloAfter != null ? ` · ${p.eloAfter} <span style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span>` : ''}</div>
+    <p style="margin:18px 0 8px;font-size:17px">${esc(p.verdict)}</p>
+    ${(p.metrics || []).map(m => { const s = m.score; return `<div class="metric" title="${esc(m.cue)}"><div class="top2"><span>${esc(m.label)}</span><span>${s ?? '--'}</span></div>
+      <div class="bar"><i class="${s == null || s < 50 ? 'low' : s < 75 ? 'mid' : ''}" data-w="${s ?? 0}"></i></div></div>`; }).join('')}
+    ${p.fixes?.length ? `<div class="pix" style="margin-top:20px">FIX NEXT</div><ul class="clean">${p.fixes.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}
+    ${p.cue ? `<div class="cue"><span class="pix c">CUE</span><div style="margin-top:4px">${esc(p.cue)}</div></div>` : ''}
+    <div class="pix" style="margin-top:16px;opacity:.6">FORM ${p.formScore ?? '--'} · CONF ${Math.round((p.confidence || 0) * 100)}%</div></article>`;
+}
+function animateResults(el) {
+  enhance(el);
+  el.querySelectorAll('[data-count]').forEach(n => countUp(n, +n.dataset.count, 1600));
+  setTimeout(() => el.querySelectorAll('[data-w]').forEach(b => (b.style.width = `${b.dataset.w}%`)), 300);
+}
+const judgeTag = () => '<div class="pix c">Judged by GOATA GPT</div>';
+
+function reportBox(host, who, matchId, after) {
+  if (!who?.id) { after?.(); return; } // opponent id arrives with the result; until then just hide their video
+  host.querySelector('.report')?.remove();
+  host.insertAdjacentHTML('afterbegin', `<div class="glass pcard report"><div class="pix c">REPORT ${esc(who.handle)}</div>
+    <select id="repWhy"><option>Inappropriate video</option><option>Cheating or fake walk</option><option>Harassment</option><option>Other</option></select>
+    <div style="display:flex;gap:10px;margin-top:12px"><button class="pill solid" id="repSend" type="button">Send report</button><button class="pill" id="repX" type="button">Cancel</button></div></div>`);
+  const box = host.querySelector('.report');
+  box.querySelector('#repX').onclick = () => box.remove();
+  box.querySelector('#repSend').onclick = async () => {
+    try { await api('/api/report', { method: 'POST', body: JSON.stringify({ userId: who.id, matchId, reason: box.querySelector('#repWhy').value }) }); box.innerHTML = '<div class="pix c">REPORT SENT · THANKS</div>'; after?.(); }
+    catch (e) { box.insertAdjacentHTML('beforeend', `<p class="dim">${esc(e.message)}</p>`); }
+  };
+}
+
+async function arena(root) {
+  await requireMe(root);
+  root.innerHTML = `<div class="page">
+    <div class="arena-head"><div><div class="pix c">ARENA · RANKED</div><h1 class="big split" style="margin-top:12px">GOATA-off</h1></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="pill neon xl" id="find" disabled>Loading</button><button class="pill" id="chal" disabled>Challenge a friend</button><button class="pill" id="skip" hidden>Skip</button></div></div>
+    <div class="chal-box" id="chalBox" hidden></div>
+    <div class="stage">
+      <div class="tile"><span class="label">YOU · ${esc(S.me.handle)}</span><video id="lv" class="mirror" autoplay muted playsinline></video><canvas id="lc"></canvas><div class="overlay" id="ov"></div><div class="empty" id="camMsg" hidden></div></div>
+      <div class="vs">VS</div>
+      <div class="tile"><span class="label" id="oppTag">OPPONENT</span><video id="rv" autoplay playsinline></video><div class="empty" id="oppEmpty"><div class="pix">WAITING</div></div>
+        <div class="tile-tools" id="oppTools" hidden><button class="pill sm" id="hideOpp" type="button">Hide video</button><button class="pill sm" id="repOpp" type="button">Report</button></div></div>
+    </div>
+    <div class="bar" style="margin-top:18px"><i id="prog"></i></div>
+    <div class="statusline"><span class="chip" id="msg">BOOTING CAMERA</span><span class="chip" id="fm"></span></div>
+    <p class="dim" style="font-size:13px;margin-top:10px">Your scored walk (body-point numbers only, never video) can be used as a ghost opponent when nobody else is online.</p>
+    <div class="results" id="results"></div></div>`;
+  const msg = t => ($('#msg').textContent = t.toUpperCase());
+  const btn = $('#find'), skip = $('#skip'), ov = $('#ov'), prog = $('#prog'), chal = $('#chal'), chalBox = $('#chalBox');
+  const joinCode = (location.hash.match(/[?&]c=([A-Za-z0-9]{6})/) || [])[1];
+  let opp = null; // { id?, handle, ghost }
+
+  let stream;
+  try { stream = await openCamera(true); } catch (e) { $('#camMsg').hidden = false; $('#camMsg').innerHTML = camError(e); msg('no camera'); btn.textContent = 'No camera'; return; }
+  on(() => stream.getTracks().forEach(t => t.stop()));
+  $('#lv').srcObject = stream;
+  const idleOff = idleScan($('#lc'));
+  const tracker = new Tracker($('#lv'), $('#lc'));
+  msg('loading body model'); await loadPose(); idleOff(); await tracker.start(); on(() => tracker.stop());
+  frameChip($('#fm'), tracker);
+
+  const ice = (await api('/api/ice').catch(() => null))?.iceServers || [{ urls: 'stun:stun.l.google.com:19302' }];
+  const socket = io({ auth: { token: S.token } });
+  on(() => socket.close());
+  let pc = null, rtcChain = Promise.resolve(), matchId = null;
+  const onMatch = (ev, fn) => socket.on(ev, d => { if (ev === 'match:found') matchId = d.matchId; if (d?.matchId === matchId) fn(d); });
+  const closePc = () => { pc?.close(); pc = null; $('#rv').srcObject = null; $('#rv').hidden = false; $('#oppEmpty').hidden = false; $('#oppEmpty').innerHTML = '<div class="pix">WAITING</div>'; $('#oppTag').textContent = 'OPPONENT'; $('#oppTools').hidden = true; };
+  on(closePc);
+  const idle = text => { btn.disabled = false; btn.textContent = 'Find match'; chal.disabled = false; skip.hidden = true; msg(text); };
+
+  socket.on('connect', () => {
+    idle('ready · camera low · 3–4 m back');
+    if (joinCode) { btn.disabled = chal.disabled = true; msg('joining challenge'); socket.emit('challenge:join', { code: joinCode }); history.replaceState(null, '', '#/arena'); }
+  });
+  chal.onclick = () => { chal.disabled = btn.disabled = true; $('#results').innerHTML = ''; socket.emit('challenge:create'); };
+  socket.on('challenge:created', ({ code }) => {
+    const link = `${location.origin}/#/arena?c=${code}`;
+    skip.hidden = true;
+    chalBox.hidden = false;
+    chalBox.innerHTML = `<div class="pix c">CHALLENGE LINK · UNRATED</div><div class="chal-row"><code>${esc(link)}</code><button class="pill sm" id="copyChal" type="button">Copy</button><button class="pill sm" id="cancelChal" type="button">Cancel</button></div><p class="dim" style="font-size:13px;margin:8px 0 0">Send it to a friend. The match starts when they open it. Keep this tab open.</p>`;
+    $('#copyChal').onclick = async () => { await navigator.clipboard.writeText(link).catch(() => {}); $('#copyChal').textContent = 'Copied'; };
+    $('#cancelChal').onclick = () => { socket.emit('challenge:cancel'); chalBox.hidden = true; idle('challenge cancelled'); };
+    msg('waiting for your friend');
+  });
+  socket.on('challenge:invalid', ({ reason }) => idle(reason));
+  $('#hideOpp').onclick = () => { const v = $('#rv'); v.hidden = !v.hidden; $('#hideOpp').textContent = v.hidden ? 'Show video' : 'Hide video'; };
+  $('#repOpp').onclick = () => reportBox($('#results'), opp, matchId, () => { $('#rv').hidden = true; $('#hideOpp').textContent = 'Show video'; });
+  socket.on('connect_error', e => { msg(e.message === 'unauthorized' ? 'session expired' : 'reconnecting'); if (e.message === 'unauthorized') { localStorage.removeItem('goata.token'); S.token = null; setMe(null); } });
+  btn.onclick = () => { btn.disabled = true; chal.disabled = true; chalBox.hidden = true; btn.textContent = 'Searching'; $('#results').innerHTML = ''; prog.style.width = '0'; socket.emit('queue:join'); };
+  socket.on('queue:waiting', ({ online, ghostInMs, ghosts }) => { msg(ghosts === false ? `searching · ${online} online · no ghosts yet` : `searching · ${online} online${ghostInMs ? ` · ghost battle in ${Math.round(ghostInMs / 1000)}s if no one joins` : ''}`); skip.hidden = false; skip.onclick = () => { socket.emit('queue:leave'); idle('left queue'); }; });
+  socket.on('queue:cancelled', ({ reason }) => idle(reason));
+
+  onMatch('match:found', async ({ initiator, opponent, ghost, casual }) => {
+    chalBox.hidden = true; chal.disabled = true;
+    opp = opponent;
+    $('#oppTag').textContent = `${ghost ? 'GHOST · ' : ''}${opponent.handle} · ${opponent.elo}`;
+    if (ghost) {
+      $('#oppEmpty').innerHTML = `<div><div class="pix c">GHOST BATTLE</div><div class="led amber" style="font-size:56px;margin-top:8px">${Math.round(opponent.scoreToBeat)}</div><p class="dim" style="margin:6px 0 0">Score to beat · ${esc(opponent.tier || '')}</p></div>`;
+      msg(`ghost of ${opponent.handle} · ${opponent.rank.name}`); btn.textContent = 'In match'; skip.hidden = false;
+      skip.onclick = () => { socket.emit('match:leave'); closePc(); idle('skipped'); };
+      socket.emit('match:ready');
+      return;
+    }
+    $('#oppEmpty').innerHTML = '<div class="pix c">LINKING VIDEO</div>';
+    msg(`${casual ? 'challenge · unrated · ' : 'matched · '}${opponent.handle} · ${opponent.rank.name}`); btn.textContent = 'In match'; skip.hidden = false;
+    skip.onclick = () => { socket.emit('match:leave'); closePc(); idle('skipped'); };
+    pc = new RTCPeerConnection({ iceServers: ice });
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    pc.ontrack = e => { $('#rv').srcObject = e.streams[0]; $('#oppEmpty').hidden = true; $('#oppTools').hidden = false; };
+    pc.onicecandidate = e => e.candidate && socket.emit('rtc', { ice: e.candidate });
+    if (initiator) { await pc.setLocalDescription(await pc.createOffer()); socket.emit('rtc', { sdp: pc.localDescription }); }
+    socket.emit('match:ready');
+  });
+  socket.on('rtc', m => (rtcChain = rtcChain.then(async () => {
+    if (!pc) return;
+    if (m.sdp) { await pc.setRemoteDescription(m.sdp); if (m.sdp.type === 'offer') { await pc.setLocalDescription(await pc.createAnswer()); socket.emit('rtc', { sdp: pc.localDescription }); } }
+    else if (m.ice) await pc.addIceCandidate(m.ice).catch(() => {});
+  }).catch(() => {})));
+
+  onMatch('match:go', async ({ countdownMs, recordMs }) => {
+    skip.hidden = true; msg('live');
+    const data = await guidedRecord(tracker, ov, prog, { countdownMs, recordMs });
+    msg('uploading scan');
+    socket.emit('match:submit', data, ack => msg(ack?.ok ? (ack.preview.score != null ? `form ${ack.preview.score} · awaiting judge` : ack.preview.reason) : 'rejected'));
+  });
+  onMatch('opponent:left', () => msg('opponent left · finish to win'));
+  onMatch('match:judging', () => msg('GOATA GPT is judging'));
+  onMatch('match:cancelled', ({ reason }) => { matchId = null; closePc(); idle(reason); });
+  onMatch('match:result', r => {
+    matchId = null; setMe(r.me);
+    const meRow = r.players.find(p => p.id === r.you), won = r.winnerId === r.you;
+    const head = r.void ? 'No contest' : !r.winnerId ? 'Dead heat' : won ? 'You win' : 'They win';
+    const el = $('#results');
+    el.innerHTML = `<div class="banner">${judgeTag(r.judge)}<h2 class="big split" style="margin-top:14px">${won ? `<em class="glow">${head}.</em>` : `${head}.`}</h2>${r.summary ? `<p class="dim" style="max-width:640px;margin:16px auto 0">${esc(r.summary)}</p>` : ''}</div>
+      <div class="cards2">${[meRow, ...r.players.filter(p => p.id !== r.you)].map(p => playerCard(p, { win: p.id === r.winnerId, you: p.id === r.you })).join('')}</div>`;
+    const them = r.players.find(p => p.id !== r.you);
+    if (them && !them.ghost) { el.insertAdjacentHTML('beforeend', '<div style="text-align:center;margin-top:18px"><button class="pill sm" id="repRes" type="button">Report this player</button></div>'); $('#repRes').onclick = () => reportBox(el, { id: them.id, handle: them.handle }, r.matchId); }
+    animateResults(el); el.scrollIntoView({ behavior: 'smooth' });
+    closePc(); idle('run it back'); btn.textContent = 'Next match';
+  });
+}
+
+async function ladder(root) {
+  const { users } = await api('/api/leaderboard');
+  const pod = (u, n) => u ? `<div class="glass pod p${n}" data-reveal style="--i:${n}"><div class="n">${n}</div><div class="mid" style="margin:12px 0 8px;font-size:22px">${esc(u.handle)}</div>${rankBadge(u.rank)}<div class="pix c" style="margin-top:10px">${u.elo}</div></div>` : '<div></div>';
+  root.innerHTML = `<div class="page"><div class="pix c">SEASON 0</div><h1 class="big split" style="margin-top:12px">Ladder</h1>
+    ${users.length ? `<div class="podium">${pod(users[1], 2)}${pod(users[0], 1)}${pod(users[2], 3)}</div>
+    <div class="glass" style="overflow:hidden">${users.slice(3).map((u, i) => `<div class="lrow ${u.id === S.me?.id ? 'you' : ''}" data-reveal style="--i:${i % 10}"><span class="pix">${i + 4}</span><b>${esc(u.handle)}</b>${rankBadge(u.rank)}<span class="pix c">${u.elo}</span></div>`).join('')}</div>`
+    : `<div class="glass pcard" style="text-align:center;margin-top:40px"><div class="led amber" style="font-size:clamp(28px,4vw,44px)">No matches yet<span class="cursor"></span></div><p class="dim" style="margin:10px 0 0">The first win takes the top spot.</p><a class="pill neon" style="margin-top:20px" href="#/arena">Be first</a></div>`}</div>`;
+}
+
+async function guide(root) {
+  root.innerHTML = `<div class="page">
+    <h1 class="big split">What GOATA GPT watches.</h1>
+    <p class="lede" style="margin-top:20px">Ranked by how much each counts, based on what GOATA raters mark most. Hit the top four and your score climbs.</p>
+    <div class="pgrid">${Object.values(PILLARS).map((p, i) => `<div class="pcell"><div><span class="num">${p.weight}%</span>${p.law !== p.label ? `<div class="law">${esc(p.law)}</div>` : ''}</div>
+      <div><h3 style="font-size:20px;margin-bottom:8px">${esc(p.label)}</h3><div class="dim" style="font-size:14px">${esc(p.cue)}</div></div></div>`).join('')}</div>
+    <h2 class="mid" style="margin-top:80px">What costs you points</h2>
+    <div class="chips">${WOATA.map(w => `<span class="chip bad">${esc(w)}</span>`).join('')}</div>
+    <h2 class="mid" style="margin-top:80px">Athletes GOATA coaches point to</h2>
+    <div class="chips">${GOATS.map(([n, s]) => `<span class="chip">${esc(n)} <span class="dim">${esc(s)}</span></span>`).join('')}</div>
+    <div class="pgrid" style="margin-top:80px">
+      <div class="pcell"><span class="num">3–4 m</span><div><h3 style="font-size:18px;margin-bottom:8px">Set up your camera</h3><div class="dim" style="font-size:14px">Hip height, head to feet in frame. Walk away, turn, walk back.</div></div></div>
+      <div class="pcell"><span class="num">68%</span><div><h3 style="font-size:18px;margin-bottom:8px">How you're scored</h3><div class="dim" style="font-size:14px">Ankle bone, foot direction, knee and heel make up 68% of the score. It's scaled down if you weren't clearly in frame.</div></div></div>
+      <div class="pcell"><span class="num" style="color:var(--amber)">!</span><div><h3 style="font-size:18px;margin-bottom:8px">A game, not medical advice</h3><div class="dim" style="font-size:14px">GOATA's injury claims aren't backed by peer-reviewed research yet.</div></div></div>
+    </div></div>`;
+}
+
+async function profile(root) {
+  await requireMe(root);
+  const { user: u, matches } = await api('/api/me');
+  setMe(u);
+  const r = u.rank, span = r.next ? Math.min(100, ((u.elo - r.min) / (r.next.at - r.min)) * 100) : 100;
+  root.innerHTML = `<div class="page"><div class="pix c">PLAYER</div><h1 class="big split" style="margin-top:12px">${esc(u.handle)}</h1>
+    <div class="pgrid">
+      <div class="glass pcell" data-reveal>${rankBadge(r)}<div><div class="scorebig" data-count="${u.elo}">0</div><div class="bar" style="margin-top:12px"><i data-w="${span}"></i></div>
+        <div class="pix" style="margin-top:8px">${r.next ? `${r.next.at - u.elo} TO ${esc(r.next.name)}` : 'TOP RANK'}</div></div></div>
+      <div class="glass pcell" data-reveal style="--i:1"><span class="pix">RECORD</span><div class="scorebig" style="font-size:64px">${u.wins}-${u.losses}-${u.draws}</div></div>
+      <div class="glass pcell" data-reveal style="--i:2"><span class="pix">BEST WALK</span><div class="scorebig" data-count="${Math.round(u.bestScore)}">0</div></div>
+    </div>
+    <div class="glass" style="margin-top:16px;overflow:hidden">${matches.length ? matches.map((m, i) => {
+      const isA = m.a === u.id, d = isA ? m.a_delta : m.b_delta, res = !m.winner ? 'DRAW' : m.winner === u.id ? 'WIN' : 'LOSS';
+      return `<div class="lrow" data-reveal style="--i:${i}"><span class="pix ${res === 'WIN' ? 'm' : ''}">${res}</span><b>vs ${esc(isA ? m.b_handle : m.a_handle)}${m.judge === 'ghost' ? ' (ghost)' : ''}</b><span class="pix">${Math.round(isA ? m.a_score : m.b_score)}–${Math.round(isA ? m.b_score : m.a_score)}</span><span class="pix" style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span></div>`;
+    }).join('') : '<div class="lrow"><span></span><span class="pix">NO MATCHES YET</span></div>'}</div>
+    <div style="display:flex;gap:10px;margin-top:24px"><button class="pill" id="copyKey">Copy account key</button><button class="pill" id="out">Sign out</button></div></div>`;
+  animateResults(root);
+  $('#copyKey').onclick = async () => { await navigator.clipboard.writeText(S.token); $('#copyKey').textContent = 'Copied'; };
+  $('#out').onclick = () => { if (!confirm('Sign out? You need your account key to get back in.')) return; localStorage.removeItem('goata.token'); S.token = null; setMe(null); location.hash = '#/'; };
+}
+
+async function ticker() {
+  try {
+    const { users } = await api('/api/leaderboard');
+    if (users.length < 5) { const m = '<span><b>Season 0 is open</b>Win your first GOATA-off and take #1</span>'; $('#ticker').innerHTML = m.repeat(6); return; }
+    const list = users.slice(0, 12);
+    const html = list.map((u, i) => `<span><b>#${i + 1}</b>@${esc(u.handle)}<i>${u.elo} · ${esc(u.rank.name)}</i></span>`).join('');
+    $('#ticker').innerHTML = html + html;
+  } catch {}
+}
+
+// ---------- boot ----------
+(async () => {
+  initFx();
+  api('/api/config').then(c => (S.config = c)).catch(() => {});
+  if (S.token) { try { setMe((await api('/api/me')).user); } catch (e) { if (e.status === 401) { localStorage.removeItem('goata.token'); S.token = null; } } }
+  ticker(); setInterval(ticker, 30000);
+  route();
+})();
