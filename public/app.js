@@ -5,6 +5,7 @@ import { Jumbotron, readouts } from './jumbotron.js';
 import { RANKS, rankFor, eloUpdate } from '/shared/ranks.js';
 import { PILLARS, WOATA } from '/shared/analysis.js';
 import { synthPose } from '/shared/synth.js';
+import { connect, call } from './net.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,17 +18,13 @@ const on = fn => S.cleanup.push(fn);
 const GOATS = [['Michael Jordan', 'NBA'], ['Usain Bolt', 'Sprint'], ['Serena Williams', 'Tennis'], ['Kobe Bryant', 'NBA'], ['Roger Federer', 'Tennis'],
   ['Muhammad Ali', 'Boxing'], ['Tom Brady', 'NFL'], ['Pelé', 'Football'], ['Ida Keeling', '100-yr sprinter'], ['Barry Sanders', 'NFL'], ['Martina Navratilova', 'Tennis'], ['Nolan Ryan', 'MLB']];
 
-async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', ...(S.token && { authorization: `Bearer ${S.token}` }) } });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || `Request failed (${r.status})`), { status: r.status });
-  return j;
-}
+// All server calls go to the Supabase `api` function (see net.js / supabase/functions/api).
+const api = (path, opts = {}) => call(path.replace(/^\/api\//, ''), S.token, opts.body ? JSON.parse(opts.body) : undefined, opts.method || (opts.body ? 'POST' : 'GET'));
 function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>${u.elo}</i>` : 'Sign in'; }
 const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.name)}</span>`;
 
 // ---------- router ----------
-const routes = { '': home, arena, ranked, ladder, guide, me: profile };
+const routes = { '': home, arena, ranked, ladder, guide, me: profile, admin };
 let booted = false, gen = 0;
 async function route() {
   if (booted) return pixelWipe(render);
@@ -259,6 +256,7 @@ async function arena(root) {
   root.innerHTML = `<div class="page">
     <div class="arena-head"><div><div class="pix c">ARENA · RANKED</div><h1 class="big split" style="margin-top:12px">GOATA-off</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="pill neon xl" id="find" disabled>Loading</button><button class="pill" id="chal" disabled>Challenge a friend</button><button class="pill" id="skip" hidden>Skip</button></div></div>
+    <form class="code-row" id="codeForm"><label class="dim" for="codeIn">Friend sent you a code?</label><input id="codeIn" maxlength="6" autocomplete="off" placeholder="ABC123" pattern="[A-Za-z0-9]{6}" required><button class="pill sm" type="submit">Join 1v1</button></form>
     <div class="chal-box" id="chalBox" hidden></div>
     <div class="stage">
       <div class="tile"><span class="label">YOU · ${esc(S.me.handle)}</span><video id="lv" class="mirror" autoplay muted playsinline></video><canvas id="lc"></canvas><div class="overlay" id="ov"></div><div class="empty" id="camMsg" hidden></div></div>
@@ -268,7 +266,7 @@ async function arena(root) {
     </div>
     <div class="bar" style="margin-top:18px"><i id="prog"></i></div>
     <div class="statusline"><span class="chip" id="msg">BOOTING CAMERA</span><span class="chip" id="fm"></span></div>
-    <p class="dim" style="font-size:13px;margin-top:10px">Your scored walk (body-point numbers only, never video) can be used as a ghost opponent when nobody else is online.</p>
+    <p class="dim" style="font-size:13px;margin-top:10px">Nobody online? After 15 seconds you battle a ghost: a recorded GOATA walk. Only your rating changes. Your own camera is never recorded.</p>
     <div class="results" id="results"></div></div>`;
   const msg = t => ($('#msg').textContent = t.toUpperCase());
   const btn = $('#find'), skip = $('#skip'), ov = $('#ov'), prog = $('#prog'), chal = $('#chal'), chalBox = $('#chalBox');
@@ -285,11 +283,11 @@ async function arena(root) {
   frameChip($('#fm'), tracker);
 
   const ice = (await api('/api/ice').catch(() => null))?.iceServers || [{ urls: 'stun:stun.l.google.com:19302' }];
-  const socket = io({ auth: { token: S.token } });
+  const socket = connect(S.token);
   on(() => socket.close());
   let pc = null, rtcChain = Promise.resolve(), matchId = null;
   const onMatch = (ev, fn) => socket.on(ev, d => { if (ev === 'match:found') matchId = d.matchId; if (d?.matchId === matchId) fn(d); });
-  const closePc = () => { pc?.close(); pc = null; $('#rv').srcObject = null; $('#rv').hidden = false; $('#oppEmpty').hidden = false; $('#oppEmpty').innerHTML = '<div class="pix">WAITING</div>'; $('#oppTag').textContent = 'OPPONENT'; $('#oppTools').hidden = true; };
+  const closePc = () => { pc?.close(); pc = null; $('#rv').srcObject = null; $('#rv').pause(); $('#rv').removeAttribute('src'); $('#rv').muted = false; $('#rv').hidden = false; $('#oppEmpty').hidden = false; $('#oppEmpty').innerHTML = '<div class="pix">WAITING</div>'; $('#oppTag').textContent = 'OPPONENT'; $('#oppTools').hidden = true; };
   on(closePc);
   const idle = text => { btn.disabled = false; btn.textContent = 'Find match'; chal.disabled = false; skip.hidden = true; msg(text); };
 
@@ -297,12 +295,13 @@ async function arena(root) {
     idle('ready · camera low · 3–4 m back');
     if (joinCode) { btn.disabled = chal.disabled = true; msg('joining challenge'); socket.emit('challenge:join', { code: joinCode }); history.replaceState(null, '', '#/arena'); }
   });
+  $('#codeForm').onsubmit = e => { e.preventDefault(); const code = $('#codeIn').value.trim().toUpperCase(); if (!/^[A-Z0-9]{6}$/.test(code)) return; btn.disabled = chal.disabled = true; $('#results').innerHTML = ''; msg('joining 1v1'); socket.emit('challenge:join', { code }); };
   chal.onclick = () => { chal.disabled = btn.disabled = true; $('#results').innerHTML = ''; socket.emit('challenge:create'); };
   socket.on('challenge:created', ({ code }) => {
     const link = `${location.origin}/#/arena?c=${code}`;
     skip.hidden = true;
     chalBox.hidden = false;
-    chalBox.innerHTML = `<div class="pix c">CHALLENGE LINK · UNRATED</div><div class="chal-row"><code>${esc(link)}</code><button class="pill sm" id="copyChal" type="button">Copy</button><button class="pill sm" id="cancelChal" type="button">Cancel</button></div><p class="dim" style="font-size:13px;margin:8px 0 0">Send it to a friend. The match starts when they open it. Keep this tab open.</p>`;
+    chalBox.innerHTML = `<div class="pix c">FRIEND 1V1 · UNRATED</div><div class="chal-code led amber">${esc(code)}</div><div class="chal-row"><code>${esc(link)}</code><button class="pill sm" id="copyChal" type="button">Copy</button><button class="pill sm" id="cancelChal" type="button">Cancel</button></div><p class="dim" style="font-size:13px;margin:8px 0 0">Send your friend the link, or have them type the code in their Arena. The match starts when they join. Keep this tab open.</p>`;
     $('#copyChal').onclick = async () => { await navigator.clipboard.writeText(link).catch(() => {}); $('#copyChal').textContent = 'Copied'; };
     $('#cancelChal').onclick = () => { socket.emit('challenge:cancel'); chalBox.hidden = true; idle('challenge cancelled'); };
     msg('waiting for your friend');
@@ -312,7 +311,7 @@ async function arena(root) {
   $('#repOpp').onclick = () => reportBox($('#results'), opp, matchId, () => { $('#rv').hidden = true; $('#hideOpp').textContent = 'Show video'; });
   socket.on('connect_error', e => { msg(e.message === 'unauthorized' ? 'session expired' : 'reconnecting'); if (e.message === 'unauthorized') { localStorage.removeItem('goata.token'); S.token = null; setMe(null); } });
   btn.onclick = () => { btn.disabled = true; chal.disabled = true; chalBox.hidden = true; btn.textContent = 'Searching'; $('#results').innerHTML = ''; prog.style.width = '0'; socket.emit('queue:join'); };
-  socket.on('queue:waiting', ({ online, ghostInMs, ghosts }) => { msg(ghosts === false ? `searching · ${online} online · no ghosts yet` : `searching · ${online} online${ghostInMs ? ` · ghost battle in ${Math.round(ghostInMs / 1000)}s if no one joins` : ''}`); skip.hidden = false; skip.onclick = () => { socket.emit('queue:leave'); idle('left queue'); }; });
+  socket.on('queue:waiting', ({ ghostInMs, ghosts }) => { msg(ghosts === false ? 'searching · no ghosts yet' : `searching${ghostInMs > 0 ? ` · ghost battle in ${Math.ceil(ghostInMs / 1000)}s if no one joins` : ''}`); skip.hidden = false; skip.onclick = () => { socket.emit('queue:leave'); idle('left queue'); }; });
   socket.on('queue:cancelled', ({ reason }) => idle(reason));
 
   onMatch('match:found', async ({ initiator, opponent, ghost, casual }) => {
@@ -320,6 +319,7 @@ async function arena(root) {
     opp = opponent;
     $('#oppTag').textContent = `${ghost ? 'GHOST · ' : ''}${opponent.handle} · ${opponent.elo}`;
     if (ghost) {
+      const rv = $('#rv'); rv.muted = true; rv.src = opponent.videoUrl; rv.preload = 'auto'; rv.load();
       $('#oppEmpty').innerHTML = `<div><div class="pix c">GHOST BATTLE</div><div class="led amber" style="font-size:56px;margin-top:8px">${Math.round(opponent.scoreToBeat)}</div><p class="dim" style="margin:6px 0 0">Score to beat · ${esc(opponent.tier || '')}</p></div>`;
       msg(`ghost of ${opponent.handle} · ${opponent.rank.name}`); btn.textContent = 'In match'; skip.hidden = false;
       skip.onclick = () => { socket.emit('match:leave'); closePc(); idle('skipped'); };
@@ -344,6 +344,7 @@ async function arena(root) {
 
   onMatch('match:go', async ({ countdownMs, recordMs }) => {
     skip.hidden = true; msg('live');
+    if (opp?.ghost) setTimeout(() => { const rv = $('#rv'); if (!rv.getAttribute('src')) return; rv.currentTime = 0; rv.play().catch(() => {}); $('#oppEmpty').hidden = true; }, countdownMs);
     const data = await guidedRecord(tracker, ov, prog, { countdownMs, recordMs });
     msg('uploading scan');
     socket.emit('match:submit', data, ack => msg(ack?.ok ? (ack.preview.score != null ? `form ${ack.preview.score} · awaiting judge` : ack.preview.reason) : 'rejected'));
@@ -363,6 +364,51 @@ async function arena(root) {
     animateResults(el); el.scrollIntoView({ behavior: 'smooth' });
     closePc(); idle('run it back'); btn.textContent = 'Next match';
   });
+}
+
+// ---------- admin: ghost videos (pre-recorded walks people battle when nobody is online) ----------
+async function admin(root) {
+  await requireMe(root);
+  if (!S.me.isAdmin) { root.innerHTML = '<div class="page"><div class="glass pcard err">This page is for the GOATA GPT admin.</div></div>'; return; }
+  root.innerHTML = `<div class="page"><h1 class="big split">Ghost videos</h1>
+    <p class="dim lede">When nobody else is in the queue for 15 seconds, players battle one of these walks. GOATA GPT scores each video once when you add it, and that score is what they have to beat.</p>
+    <form class="glass pcard ghost-form" id="gForm">
+      <label>Name players see<input id="gLabel" maxlength="24" value="${esc(S.me.handle)}" required></label>
+      <label>Video (MP4, MOV or WebM, under 50 MB)<input id="gFile" type="file" accept="video/mp4,video/quicktime,video/webm" required></label>
+      <p class="dim" style="font-size:13px;margin:0">Walk away from the camera and back, 10–20 seconds, head to feet in frame, phone at hip height 3–4 m back.</p>
+      <button class="pill neon" type="submit" id="gGo">Add ghost</button><div class="bar"><i id="gProg"></i></div><div class="err" id="gMsg"></div>
+    </form>
+    <div class="ghost-list" id="gList"><div class="pix">LOADING</div></div></div>`;
+  const list = async () => {
+    const { ghosts } = await api('/api/admin/ghosts');
+    $('#gList').innerHTML = ghosts.length ? ghosts.map(g => `<div class="glass ghost-card"><video src="${esc(g.videoUrl)}" muted playsinline preload="metadata" controls></video>
+      <div><b>${esc(g.label)}</b><div class="led amber" style="font-size:40px">${Math.round(g.final)}</div><div class="pix">${esc(g.tier || '')} · RATED ${g.elo}</div>
+      <button class="pill sm" data-del="${g.id}" type="button" style="margin-top:10px">Remove</button></div></div>`).join('') : '<p class="dim">No ghosts yet. Add your first walk above.</p>';
+    $('#gList').querySelectorAll('[data-del]').forEach(b => (b.onclick = async () => { if (!confirm('Remove this ghost? Players will stop getting it.')) return; await api(`/api/admin/ghosts/${b.dataset.del}`, { method: 'DELETE' }); list(); }));
+  };
+  list().catch(e => ($('#gList').innerHTML = `<p class="err">${esc(e.message)}</p>`));
+  $('#gForm').onsubmit = async e => {
+    e.preventDefault();
+    const file = $('#gFile').files[0], out = $('#gMsg'), go = $('#gGo'), bar = $('#gProg');
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) { out.textContent = 'That video is over 50 MB. Record at 1080p or trim it.'; return; }
+    go.disabled = true; out.textContent = '';
+    try {
+      go.textContent = 'Reading your walk';
+      const { frames } = await trackFile(file, { fps: 15, maxS: 20, keyframes: 0, onProgress: p => (bar.style.width = `${Math.round(p * 70)}%`) });
+      go.textContent = 'Uploading video';
+      const type = file.type || (file.name.toLowerCase().endsWith('.mov') ? 'video/quicktime' : 'video/mp4');
+      const up = await api('/api/admin/ghosts/upload', { method: 'POST', body: JSON.stringify({ type }) });
+      const put = await fetch(up.signedUrl, { method: 'PUT', headers: { 'content-type': type }, body: file });
+      if (!put.ok) throw new Error(`Upload failed (${put.status}).`);
+      bar.style.width = '90%'; go.textContent = 'Scoring';
+      const { ghost } = await api('/api/admin/ghosts', { method: 'POST', body: JSON.stringify({ path: up.path, label: $('#gLabel').value, frames }) });
+      bar.style.width = '100%';
+      out.innerHTML = `<span style="color:var(--amber)">Added. Score to beat: ${Math.round(ghost.final)} (${esc(ghost.tier)}).</span>`;
+      $('#gFile').value = ''; list();
+    } catch (err) { out.textContent = err.message; }
+    finally { go.disabled = false; go.textContent = 'Add ghost'; setTimeout(() => (bar.style.width = '0'), 1500); }
+  };
 }
 
 async function ladder(root) {
@@ -405,9 +451,9 @@ async function profile(root) {
     </div>
     <div class="glass" style="margin-top:16px;overflow:hidden">${matches.length ? matches.map((m, i) => {
       const isA = m.a === u.id, d = isA ? m.a_delta : m.b_delta, res = !m.winner ? 'DRAW' : m.winner === u.id ? 'WIN' : 'LOSS';
-      return `<div class="lrow" data-reveal style="--i:${i}"><span class="pix ${res === 'WIN' ? 'm' : ''}">${res}</span><b>vs ${esc(isA ? m.b_handle : m.a_handle)}${m.judge === 'ghost' ? ' (ghost)' : ''}</b><span class="pix">${Math.round(isA ? m.a_score : m.b_score)}–${Math.round(isA ? m.b_score : m.a_score)}</span><span class="pix" style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span></div>`;
+      return `<div class="lrow" data-reveal style="--i:${i}"><span class="pix ${res === 'WIN' ? 'm' : ''}">${res}</span><b>vs ${esc(isA ? m.b_handle : m.a_handle)}${m.judge === 'ghost' ? ' (ghost)' : m.judge === 'friend' ? ' (friend)' : ''}</b><span class="pix">${Math.round(isA ? m.a_score : m.b_score)}–${Math.round(isA ? m.b_score : m.a_score)}</span><span class="pix" style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span></div>`;
     }).join('') : '<div class="lrow"><span></span><span class="pix">NO MATCHES YET</span></div>'}</div>
-    <div style="display:flex;gap:10px;margin-top:24px"><button class="pill" id="copyKey">Copy account key</button><button class="pill" id="out">Sign out</button></div></div>`;
+    <div style="display:flex;gap:10px;margin-top:24px;flex-wrap:wrap">${u.isAdmin ? '<a class="pill solid" href="#/admin">Manage ghost videos</a>' : ''}<button class="pill" id="copyKey">Copy account key</button><button class="pill" id="out">Sign out</button></div></div>`;
   animateResults(root);
   $('#copyKey').onclick = async () => { await navigator.clipboard.writeText(S.token); $('#copyKey').textContent = 'Copied'; };
   $('#out').onclick = () => { if (!confirm('Sign out? You need your account key to get back in.')) return; localStorage.removeItem('goata.token'); S.token = null; setMe(null); location.hash = '#/'; };

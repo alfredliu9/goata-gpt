@@ -3,20 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "GOATA GPT — ranked GOATA-offs judged by rule-based pose scoring",
+  "description": "GOATA GPT — ranked GOATA-offs judged by rule-based pose scoring (Vercel + Supabase)",
   "scripts": {
-    "start": "node server/index.js",
-    "dev": "node --watch server/index.js",
-    "test": "node --test"
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "sync-shared": "node scripts/sync-shared.mjs",
+    "test": "node --test",
+    "smoke": "node scripts/smoke.mjs"
   },
   "engines": {
-    "node": ">=22.13"
-  },
-  "dependencies": {
-    "express": "^5.3.0",
-    "socket.io": "^4.8.4"
-  },
-  "devDependencies": {
-    "socket.io-client": "^4.8.4"
+    "node": ">=22"
   }
 }
