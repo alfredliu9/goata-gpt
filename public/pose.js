@@ -6,17 +6,19 @@ const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/p
 const r3 = v => Math.round(v * 1000) / 1000;
 const LITE = matchMedia('(pointer: coarse)').matches; // phones: skip the GPU-heavy glow on the camera overlay
 
-let landmarkerP, lastTs = 0;
+const landmarkers = {}; let lastTs = 0;
 const nextTs = () => (lastTs = Math.max(lastTs + 1, performance.now()));
 
-export function loadPose() {
-  return (landmarkerP ??= (async () => {
+/** The body model. GPU is fast but fails on some phones; CPU is the fallback (also used if GPU keeps erroring mid-match).
+ *  Detection limits are low on purpose: dim rooms and cheap cameras give weak detections that are still usable. */
+export function loadPose(only) {
+  return (landmarkers[only || 'auto'] ??= (async () => {
     const { FilesetResolver, PoseLandmarker } = await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/vision_bundle.mjs`);
     const files = await FilesetResolver.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/wasm`);
     const opts = delegate => ({ baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO', numPoses: 1,
-      minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
-    try { return await PoseLandmarker.createFromOptions(files, opts('GPU')); }
-    catch { return PoseLandmarker.createFromOptions(files, opts('CPU')); }
+      minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
+    if (only !== 'CPU') try { return Object.assign(await PoseLandmarker.createFromOptions(files, opts('GPU')), { delegate: 'GPU' }); } catch {}
+    return Object.assign(await PoseLandmarker.createFromOptions(files, opts('CPU')), { delegate: 'CPU' });
   })());
 }
 
@@ -38,7 +40,7 @@ function grab(video, width = 320) {
 /** Live tracker on a <video>: draws the skeleton continuously, records on demand. */
 export class Tracker {
   constructor(video, canvas, { mirror = true, fps = 20 } = {}) {
-    Object.assign(this, { video, canvas, mirror, minGap: 1000 / fps, rec: null, visible: 0, running: false, last: null });
+    Object.assign(this, { video, canvas, mirror, minGap: 1000 / fps, rec: null, visible: 0, running: false, last: null, errRun: 0, stats: { det: 0, empty: 0, err: 0 } });
     this.hud = new BodyHUD(canvas, { mirror });
   }
   async start() {
@@ -52,17 +54,26 @@ export class Tracker {
         last = now;
         if (this.canvas.width !== this.video.videoWidth) { this.canvas.width = this.video.videoWidth; this.canvas.height = this.video.videoHeight; }
         const d0 = performance.now();
-        const res = this.lm.detectForVideo(this.video, nextTs());
+        let res = null;
+        try { res = this.lm.detectForVideo(this.video, nextTs()); this.errRun = 0; }
+        catch (e) { // a model error must never stop the camera loop: count it, and after a few in a row switch to CPU
+          this.stats.err++; this.lastErr = String(e?.message || e).slice(0, 80);
+          if (++this.errRun >= 3 && this.lm.delegate !== 'CPU' && !this.switching) {
+            this.switching = true; loadPose('CPU').then(lm => { const old = this.lm; this.lm = lm; this.errRun = 0; landmarkers.auto = landmarkers.CPU; if (old !== lm) try { old.close?.(); } catch {} }).catch(() => {}).finally(() => (this.switching = false));
+          }
+        }
+        if (!res) { this.raf = requestAnimationFrame(loop); return; }
         this.detMs = (this.detMs ?? 30) * 0.9 + (performance.now() - d0) * 0.1; // how long the body model takes on this device
         this.hud.lite = LITE || this.detMs > 45;
         const n = res.landmarks?.[0];
         this.last = n || null;
-        this.visible = n ? [11, 12, 23, 24, 25, 26, 27, 28].filter(i => (n[i].visibility ?? 0) > 0.5).length / 8 : 0;
+        this.visible = n ? [23, 24, 25, 26, 27, 28].filter(i => (n[i].visibility ?? 0) > 0.4).length / 6 : 0; // legs: the upper body is optional
         if (this.rec) {
           const t = now - this.rec.t0, f = toFrame(res, t);
-          if (f) this.rec.frames.push(f);
+          if (f) this.rec.frames.push(f); else this.stats.empty++;
+          this.stats.det++;
           if (this.rec.keyAt.length && t >= this.rec.keyAt[0]) { this.rec.keyAt.shift(); this.rec.keyframes.push(grab(this.video)); }
-          if (t >= this.rec.dur) { const r = this.rec; this.rec = null; r.resolve({ frames: r.frames, keyframes: r.keyframes }); }
+          if (t >= this.rec.dur) { const r = this.rec; this.rec = null; r.resolve({ frames: r.frames, keyframes: r.keyframes, cam: this.camInfo() }); }
         }
       }
       this.hud.draw(this.last, now); // HUD animates every frame, between detections too
@@ -70,11 +81,16 @@ export class Tracker {
     };
     loop();
   }
+  /** Camera health for the clip just recorded: sent with it so a failed read can be explained. */
+  camInfo() {
+    return { ...this.stats, delegate: this.lm?.delegate, ms: Math.round(this.detMs || 0), res: `${this.video.videoWidth}x${this.video.videoHeight}`, err1: this.lastErr };
+  }
   record(durationMs, keyframes = 4) {
+    this.stats = { det: 0, empty: 0, err: 0 }; this.lastErr = undefined;
     this.rec?.resolve({ frames: [], keyframes: [] }); // never strand an earlier recording
     return new Promise(resolve => {
       // fallback deadline if rAF stalls (background tab)
-      setTimeout(() => { if (this.rec?.resolve === done) { const r = this.rec; this.rec = null; done({ frames: r.frames, keyframes: r.keyframes }); } }, durationMs + 1500);
+      setTimeout(() => { if (this.rec?.resolve === done) { const r = this.rec; this.rec = null; done({ frames: r.frames, keyframes: r.keyframes, cam: { ...this.camInfo(), stalled: 1 } }); } }, durationMs + 1500);
       const done = resolve;
       this.rec = { t0: performance.now(), dur: durationMs, frames: [], keyframes: [], resolve,
         keyAt: Array.from({ length: keyframes }, (_, i) => ((i + 0.5) * durationMs) / keyframes) };

@@ -7,6 +7,11 @@
 const I = { lEar: 7, rEar: 8, lSh: 11, rSh: 12, lEl: 13, rEl: 14, lWr: 15, rWr: 16, lHip: 23, rHip: 24,
   lKn: 25, rKn: 26, lAn: 27, rAn: 28, lHe: 29, rHe: 30, lFt: 31, rFt: 32 };
 const CORE = [I.lSh, I.rSh, I.lHip, I.rHip, I.lKn, I.rKn, I.lAn, I.rAn];
+const LEGS = [I.lHip, I.rHip, I.lKn, I.rKn, I.lAn, I.rAn];
+/** A frame counts when the legs can be seen. Phones often can't fit head to feet, so the upper body is optional:
+ *  its rules score 50 when it isn't seen (see scoreRules). Loose limits: cheap and dim cameras report low visibility. */
+const legsOk = f => LEGS.every(i => f.w[i][3] >= 0.25) && mean(LEGS.map(i => f.w[i][3])) >= 0.45;
+const upperOk = w => w[I.lSh][3] >= 0.5 && w[I.rSh][3] >= 0.5;
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -50,21 +55,21 @@ function band(v, [hardLo, idealLo, idealHi, hardHi]) {
 // knee tracking and heel turn-in dominate every rating; arms, rhythm and hip drive never came up, so they only break ties.
 // Bands are still estimates until checked against rated clips.
 export const PILLARS = {
-  arch:        { label: 'Ankle Bone High', flaw: 'Arch collapsing', law: 'Inside Ankle Bone High', unit: '%', weight: 20, band: [-1e9, -1e9, 1.5, 6],
+  arch:        { label: 'Ankle Bone High', flaw: 'Arch collapsing', law: 'Inside Ankle Bone High', unit: '%', weight: 16, band: [-1e9, -1e9, 0.8, 5], plaus: [-15, 15],
     cue: 'IABH: keep the inside ankle bone high the whole time. Don’t let the arch collapse as the foot loads.' },
-  footAngle:   { label: 'Feet Straight', flaw: 'Toes flaring out', law: 'Feet Straight', unit: '°', weight: 18, band: [-16, -9, 3, 12],
+  footAngle:   { label: 'Feet Straight', flaw: 'Toes flaring out', law: 'Feet Straight', unit: '°', weight: 18, band: [-18, -8, 5, 20], plaus: [-50, 70],
     cue: 'Second toe straight, or slightly in. Toes pointing out is the #1 WOATA tell.' },
-  kneeTrack:   { label: 'Knee Over Pinky Toe', flaw: 'Knee caving in', law: 'Bow', unit: '%', weight: 16, band: [-1e9, -1e9, 0, 6],
+  kneeTrack:   { label: 'Knee Over Pinky Toe', flaw: 'Knee caving in', law: 'Bow', unit: '%', weight: 16, band: [-1e9, -1e9, 1.5, 9], plaus: [-40, 40],
     cue: 'Bow the leg: knee travels out over the pinky toe. Never let it cave inside the foot.' },
-  heelWhip:    { label: 'Heel Turns Away', flaw: 'Heel whip', law: 'Feet Straight', unit: '°', weight: 14, band: [-1e9, -1e9, 6, 20],
+  heelWhip:    { label: 'Heel Turns Away', flaw: 'Heel whip', law: 'Feet Straight', unit: '°', weight: 12, band: [-1e9, -1e9, 8, 24], plaus: [-40, 60],
     cue: 'As the foot leaves the ground, the heel turns away, not in. No heel flick.' },
   columnShift: { label: 'Column Shift', flaw: 'No column shift', law: 'Bow', unit: 'r', weight: 10, band: [-0.3, 0.3, 1, 1.01],
     cue: 'Stack your head over the loaded leg each step, moving column to column with no waddle.' },
-  stepWidth:   { label: 'Feet Close', flaw: 'Feet too wide / narrow', law: 'Feet Straight', unit: '×hip', weight: 8, band: [0.15, 0.55, 1.05, 1.8],
+  stepWidth:   { label: 'Feet Close', flaw: 'Feet too wide / narrow', law: 'Feet Straight', unit: '×hip', weight: 8, band: [0.15, 0.55, 1.05, 1.8], plaus: [0, 4],
     cue: 'About a fist between the feet. Land under you, never on a tightrope.' },
-  posture:     { label: 'Spine Stacked', flaw: 'Hunched', law: 'Head Control', unit: '°', weight: 8, band: [-1e9, -1e9, 5, 18],
-    cue: 'Spine tall and straight, head stacked over the hips, ears level.' },
-  pelvis:      { label: 'Level Pelvis', flaw: 'Hip dropping', law: 'Back Chain Dominant', unit: '°', weight: 2, band: [-1e9, -1e9, 7, 16],
+  posture:     { label: 'Spine Stacked', flaw: 'Leaning or tilting', law: 'Head Control', unit: '°', weight: 10, band: [-1e9, -1e9, 3, 10], plaus: [0, 40],
+    cue: 'Spine tall and centred over the hips, shoulders and ears level.' },
+  pelvis:      { label: 'Level Pelvis', flaw: 'Hip dropping', law: 'Back Chain Dominant', unit: '°', weight: 6, band: [-1e9, -1e9, 5, 14], plaus: [0, 40],
     cue: 'Load the standing glute so the opposite hip doesn’t drop.' },
   hipDrive:    { label: 'Back-Chain Drive', flaw: 'Reaching with the foot', law: 'Back Chain Dominant', unit: '°', weight: 1, band: [8, 26, 55, 80],
     cue: 'Drive from the hip and back chain. Don’t reach with the foot.' },
@@ -81,6 +86,34 @@ export const WOATA = ['toes flaring out', 'heel turning in (heel flick)', 'arch 
   'pelvis tucked under (compressed)', 'heavy heel slam', 'reaching with the foot instead of driving from the hip', 'hunched head-forward posture'];
 
 const visOk = (w, idx, th = 0.5) => w[idx][3] >= th;
+/** Toe-out angle from how far the toe sits to the side of the ankle, sized by the shin. Phone cameras guess depth (z) badly,
+ *  so no rule that matters reads it: only height (y) and side to side. + = toes out. kn, an: positions; ft: landmark index. */
+function footAng(w, ft, kn, an, out) {
+  if (!visOk(w, ft, 0.35)) return NaN; // from the ankle, not the heel: the heel hides behind the foot when facing the camera
+  return deg(Math.asin(clamp(dot(sub(w[ft], an), out) / (0.45 * len(sub(kn, an)) || 0.19), -1, 1)));
+}
+
+/** Score every rule. A value no body can produce is a camera error, not form, so it counts as unseen. Unseen rules score 50 when a
+ *  full read is required (hiding from the camera never pays), and a measured rule never drops below 10, so one bad read can't sink a clip.
+ *  special: scores already worked out for some keys. Returns { metrics, score, seen: share of the weight actually measured }. */
+export function scoreRules(rules, values, { require = true, special = {} } = {}) {
+  let wSum = 0, sSum = 0, wAll = 0, wSeen = 0;
+  const metrics = Object.entries(rules).map(([key, p]) => {
+    const v = values[key], plausible = !p.plaus || (v >= p.plaus[0] && v <= p.plaus[1]);
+    let score = key in special ? special[key] : band(v, p.band);
+    const seen = plausible && Number.isFinite(score);
+    if (seen) score = Math.max(10, score);
+    else if (!plausible && Number.isFinite(v)) score = require || key === 'rhythm' ? 25 : NaN; // a reading no body makes: camera glitch, scored low
+    else if (require && key !== 'rhythm') score = 50;
+    wAll += p.weight; if (seen) wSeen += p.weight;
+    const has = Number.isFinite(score);
+    if (has) { wSum += p.weight; sSum += score * p.weight; }
+    return { key, label: p.label, law: p.law, unit: p.unit, value: round(v, 2), score: has ? Math.round(score) : null, weight: p.weight, cue: p.cue, flaw: p.flaw };
+  });
+  return { metrics, score: Math.round(sSum / (wSum || 1)), seen: wSeen / (wAll || 1) };
+}
+/** How sure GOATA GPT is: share of moments the legs were seen, share of the rules measured, and enough moments overall (10 fps phones too). */
+export const confidenceOf = (frames, valid, seen) => round(clamp(Math.min(1, valid / Math.max(frames, 1) / 0.5) * seen * Math.min(1, valid / 60), 0, 1), 2);
 
 /** Validate & normalise untrusted frame payloads. Returns a clean array (possibly empty). */
 export function sanitizeFrames(frames, maxFrames = 700) {
@@ -109,31 +142,33 @@ function smooth(frames) { // 3-tap centred moving average on coordinates (visibi
 function unreadable(frames, valid) {
   const diag = { frames: frames.length, valid: valid.length };
   if (frames.length < 20) return { ok: false, code: 'no_body', diag,
-    reason: frames.length < 5 ? 'GOATA GPT couldn\u2019t find you on camera. Stand where your whole body is in the picture before the countdown ends.'
-      : `Your camera only tracked ${frames.length} moments of your move. Use good light, close other apps, and keep this tab open while you move.` };
-  const seen = idx => frames.filter(f => idx.every(i => visOk(f.w, i, 0.3))).length / frames.length;
-  diag.feet = round(seen([I.lAn, I.rAn]), 2); diag.knees = round(seen([I.lKn, I.rKn]), 2); diag.upper = round(seen([I.lSh, I.rSh, I.lHip, I.rHip]), 2);
-  if (diag.feet < 0.6 && diag.upper > diag.feet) return { ok: false, code: 'feet', diag,
-    reason: 'Your feet were out of frame. Put the phone at hip height and stand further back so head to feet fits the whole time.' };
-  return { ok: false, code: 'body', diag, reason: 'Not enough of your full body was visible. Keep head to feet in frame the whole time, in good light.' };
+    reason: frames.length < 5 ? 'GOATA GPT couldn\u2019t find you on camera. Get your legs and feet in the picture before the countdown ends, in good light.'
+      : `Your camera only tracked ${frames.length} moments of your move. Use brighter light, close other apps, and keep this tab open while you move.` };
+  const seen = idx => frames.filter(f => idx.every(i => visOk(f.w, i, 0.25))).length / frames.length;
+  diag.feet = round(seen([I.lAn, I.rAn]), 2); diag.knees = round(seen([I.lKn, I.rKn]), 2); diag.hips = round(seen([I.lHip, I.rHip]), 2);
+  if (diag.feet < 0.6 && diag.knees > diag.feet) return { ok: false, code: 'feet', diag,
+    reason: 'Your feet were out of frame. Tilt the phone down or step back so hips to feet fit the whole time.' };
+  return { ok: false, code: 'body', diag, reason: 'GOATA GPT couldn\u2019t see your legs clearly. Keep hips to feet in the picture, in good light.' };
 }
 
 /** Core analysis. Returns { ok, score, confidence, tier, metrics[], stats } or { ok:false, code, reason, diag }.
  *  requireWalk: reject clips without real walking (standing still would otherwise score on posture alone). */
 export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
   const frames = smooth(sanitizeFrames(rawFrames));
-  const valid = frames.filter(f => CORE.every(i => visOk(f.w, i, 0.3)) && mean(CORE.map(i => f.w[i][3])) >= 0.55);
+  const valid = frames.filter(legsOk);
   if (valid.length < 20) return unreadable(frames, valid);
 
   const S = { fpa: [], swingFpa: [], valgus: [], arch: [], headLat: [], stanceLat: [], earTilt: [], pelvis: [], trunkLat: [], trunkFwd: [], head: [], shTilt: [],
     wrist: [[], []], ankle: [[], []], thigh: [[], []], width: [], legLen: [], dAnk: [], t: [] };
 
+  // Walking toward / away from the camera makes the legs grow and shrink in the picture: proof of travel that needs no depth.
+  const imgLeg = valid.map(f => (f.g ? f.g[1] - f.g[0] : NaN)), travel = pct(imgLeg, 0.9) / pct(imgLeg, 0.1);
   for (const { t, w } of valid) {
     const hipL = w[I.lHip], hipR = w[I.rHip];
     const lat = unit(flat(sub(hipL, hipR)));          // points to the "left" label side
     const fwd = [-lat[2], 0, lat[0]];                  // horizontal, perpendicular to lat (sign irrelevant)
     const hipW = len(sub(hipL, hipR)) || 0.2;
-    const hipM = mid(hipL, hipR), shM = mid(w[I.lSh], w[I.rSh]);
+    const hipM = mid(hipL, hipR), shM = mid(w[I.lSh], w[I.rSh]), up = upperOk(w), U = v => (up ? v : NaN); // upper-body readings need shoulders
     const torso = sub(shM, hipM), torsoLen = len(torso) || 0.5;
     const sides = [
       { hip: hipL, kn: w[I.lKn], an: w[I.lAn], he: I.lHe, ft: I.lFt, sh: w[I.lSh], el: w[I.lEl], wr: w[I.lWr], out: lat, wi: I.lWr },
@@ -145,35 +180,31 @@ export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
 
     // Stance leg = the lower ankle (y down).
     const st = sides[0].an[1] >= sides[1].an[1] ? sides[0] : sides[1];
-    if (visOk(w, st.he) && visOk(w, st.ft)) {
-      const fv = flat(sub(w[st.ft], w[st.he]));
-      if (len(fv) > 0.04) S.fpa.push(deg(Math.atan2(dot(fv, st.out), Math.abs(dot(fv, fwd)))));
-    }
+    const fa = footAng(w, st.ft, st.kn, st.an, st.out);
+    if (Number.isFinite(fa)) S.fpa.push(fa);
     // Heel flick: as the swing foot lifts, a heel that whips inward shows as the toes rotating outward.
     const sw = st === sides[0] ? sides[1] : sides[0];
-    if (st.an[1] - sw.an[1] > 0.03 * legLen && visOk(w, sw.he) && visOk(w, sw.ft)) {
-      const fv = flat(sub(w[sw.ft], w[sw.he]));
-      if (len(fv) > 0.04) S.swingFpa.push(deg(Math.atan2(dot(fv, sw.out), Math.abs(dot(fv, fwd)))));
-    }
+    const sa = st.an[1] - sw.an[1] > 0.03 * legLen ? footAng(w, sw.ft, sw.kn, sw.an, sw.out) : NaN;
+    if (Number.isFinite(sa)) S.swingFpa.push(sa);
     if (visOk(w, st.he)) S.arch.push((-dot(sub(st.an, w[st.he]), st.out) / legLen) * 100); // + = ankle collapsed medially
     // Column shift: lateral head/upper-body offset should follow the stance (lower) foot.
     const headM = visOk(w, I.lEar) && visOk(w, I.rEar) ? mid(w[I.lEar], w[I.rEar]) : shM;
-    S.headLat.push(dot(sub(headM, hipM), lat));
+    S.headLat.push(U(dot(sub(headM, hipM), lat)));
     S.stanceLat.push(sides[0].an[1] - sides[1].an[1]); // + = left foot lower (left stance)
-    if (visOk(w, I.lEar) && visOk(w, I.rEar)) S.earTilt.push(deg(Math.atan2(Math.abs(w[I.lEar][1] - w[I.rEar][1]), len(flat(sub(w[I.lEar], w[I.rEar]))) || 1e-3)));
+    if (up && visOk(w, I.lEar) && visOk(w, I.rEar)) S.earTilt.push(deg(Math.atan2(Math.abs(w[I.lEar][1] - w[I.rEar][1]), len(flat(sub(w[I.lEar], w[I.rEar]))) || 1e-3)));
     const ha = sub(st.an, st.hip), tt = dot(sub(st.kn, st.hip), ha) / (dot(ha, ha) || 1);
     const onLine = add(st.hip, mul(ha, tt));
     S.valgus.push((-dot(sub(st.kn, onLine), st.out) / legLen) * 100); // + = knee collapsing medially
 
     S.pelvis.push(deg(Math.atan2(Math.abs(hipL[1] - hipR[1]), len(flat(sub(hipL, hipR))) || 1e-3)));
-    S.trunkLat.push(deg(Math.atan2(dot(torso, lat), -torso[1])));
+    S.trunkLat.push(U(deg(Math.atan2(dot(torso, lat), -torso[1]))));
     S.trunkFwd.push(Math.abs(deg(Math.atan2(dot(torso, fwd), -torso[1]))));
     if (visOk(w, I.lEar) && visOk(w, I.rEar)) S.head.push(Math.abs(dot(sub(mid(w[I.lEar], w[I.rEar]), shM), fwd)) / torsoLen);
-    S.shTilt.push(deg(Math.atan2(Math.abs(w[I.lSh][1] - w[I.rSh][1]), len(flat(sub(w[I.lSh], w[I.rSh]))) || 1e-3)));
+    S.shTilt.push(U(deg(Math.atan2(Math.abs(w[I.lSh][1] - w[I.rSh][1]), len(flat(sub(w[I.lSh], w[I.rSh]))) || 1e-3))));
 
     sides.forEach((s, k) => {
       const armLen = len(sub(s.sh, s.el)) + len(sub(s.el, s.wr)) || 0.55;
-      S.wrist[k].push(visOk(w, s.wi) ? dot(sub(s.wr, s.sh), fwd) / armLen : NaN);
+      S.wrist[k].push(up && visOk(w, s.wi) ? dot(sub(s.wr, s.sh), fwd) / armLen : NaN);
       S.ankle[k].push(dot(sub(s.an, hipM), fwd));
       const th = sub(s.kn, s.hip);
       S.thigh[k].push(deg(Math.atan2(dot(th, fwd), th[1])));
@@ -189,6 +220,9 @@ export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
     const s = d > hyst ? 1 : d < -hyst ? -1 : 0;
     if (s && s !== sign) { if (sign) steps.push(S.t[i]); sign = s; }
   });
+  const hh = 0.03 * legLen, hSteps = []; let hs = 0;
+  S.stanceLat.forEach((d, i) => { const s = d > hh ? 1 : d < -hh ? -1 : 0; if (s && s !== hs) { if (hs) hSteps.push(S.t[i]); hs = s; } });
+  if (hSteps.length > steps.length) steps.splice(0, steps.length, ...hSteps);
   // Skip intervals during the turn (middle of the clip) — those steps are irregular by design.
   const t0 = S.t[0], span = (S.t.at(-1) - t0) || 1, inTurn = t => (t - t0) / span > 0.4 && (t - t0) / span < 0.6;
   const iv = steps.slice(1).map((t, i) => (inTurn(t) || inTurn(steps[i]) ? NaN : (t - steps[i]) / 1000)).filter(x => x > 0.25 && x < 1.3);
@@ -201,8 +235,7 @@ export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
   const swingAmp = mean(swing), swingAsym = Math.abs(swing[0] - swing[1]) / (Math.max(...swing) || 1);
   // Same-side wrist vs ankle fore-aft position should be anti-phase (r ≈ -1) in a natural walk.
   const opp = -mean([corr(S.wrist[0], S.ankle[0]), corr(S.wrist[1], S.ankle[1])]);
-  const headFwd = pct(S.head, 0.5);
-  const postureVal = pct(S.trunkFwd, 0.5) + (Number.isFinite(headFwd) ? headFwd * 60 : 0) + pct(S.shTilt, 0.9) * 0.6 + (S.earTilt.length ? pct(S.earTilt, 0.9) * 0.4 : 0);
+  const postureVal = mean([pct(S.trunkLat.map(Math.abs), 0.75), pct(S.shTilt, 0.75), S.earTilt.length ? pct(S.earTilt, 0.75) : NaN]); // side lean and tilt: no depth
   const leanP90 = pct(S.trunkLat.map(Math.abs), 0.9);
   // shift toward the stance leg (r > 0), capped by an excessive-lean penalty
   const shiftR = corr(S.headLat, S.stanceLat);
@@ -212,7 +245,7 @@ export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
     footAngle: pct(S.fpa, 0.5),
     heelWhip: S.fpa.length ? pct(S.swingFpa, 0.85) - pct(S.fpa, 0.5) : NaN, // degrees beyond the player's own stance angle
     kneeTrack: pct(S.valgus, 0.85),
-    pelvis: pct(S.pelvis, 0.9),
+    pelvis: pct(S.pelvis, 0.6), // a high percentile mostly measures camera shake
     arch: pct(S.arch, 0.85),
     columnShift: shiftR,
     posture: postureVal,
@@ -223,26 +256,18 @@ export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
     rhythm: cadence,
   };
 
-  if (requireWalk && (steps.length < 3 || !(values.hipDrive >= 12)))
+  if (requireWalk && (steps.length < 3 || !(values.hipDrive >= 12 || (hSteps.length >= 6 && travel >= 1.3))))
     return { ok: false, code: 'no_walk', diag: { frames: frames.length, valid: valid.length, steps: steps.length, hipDrive: round(values.hipDrive, 1) },
       reason: 'No walk detected. Walk away from the camera, turn, and walk back.' };
 
-  let wSum = 0, sSum = 0, wAll = 0;
-  const metrics = Object.entries(PILLARS).map(([key, p]) => {
-    let score = key === 'rhythm' ? rhythmScore : key === 'columnShift' ? columnScore : band(values[key], p.band);
-    if (key === 'armSwing' && Number.isFinite(score)) score *= 1 - 0.5 * clamp(swingAsym - 0.15, 0, 1);
-    if (key === 'footAngle' && S.fpa.length < 8) score = NaN;
-    if (key === 'arch' && S.arch.length < 8) score = NaN;
-    if (key === 'heelWhip' && S.swingFpa.length < 8) score = NaN;
-    wAll += p.weight;
-    const has = Number.isFinite(score);
-    if (has) { wSum += p.weight; sSum += score * p.weight; }
-    return { key, label: p.label, law: p.law, unit: p.unit, value: round(values[key], 2), score: has ? Math.round(score) : null, weight: p.weight, cue: p.cue, flaw: p.flaw };
-  });
-
-  const coverage = valid.length / Math.max(frames.length, 1);
-  const confidence = round(clamp(Math.min(1, coverage / 0.75) * (wSum / wAll) * Math.min(1, valid.length / 120), 0, 1), 2);
-  const score = Math.round(sSum / (wSum || 1));
+  const special = { rhythm: rhythmScore, columnShift: columnScore };
+  if (S.fpa.length < 8) special.footAngle = NaN;
+  if (S.arch.length < 8) special.arch = NaN;
+  if (S.swingFpa.length < 8) special.heelWhip = NaN;
+  const sw = band(values.armSwing, PILLARS.armSwing.band);
+  special.armSwing = Number.isFinite(sw) ? sw * (1 - 0.5 * clamp(swingAsym - 0.15, 0, 1)) : NaN;
+  const { metrics, score, seen } = scoreRules(PILLARS, values, { require: requireWalk, special });
+  const confidence = confidenceOf(frames.length, valid.length, seen);
   return {
     ok: true, score, confidence, tier: formTier(score), metrics,
     stats: { frames: frames.length, validFrames: valid.length, steps: steps.length, cadence: round(cadence, 0), cadenceCV: round(cv, 3),
@@ -272,8 +297,8 @@ export function coachNotes(a) {
 
 /** Rule-based score, scaled down when the player was hard to see. (Second argument kept for call-site compatibility; unused.) */
 export function finalScore(metricScore, _unused, confidence) {
-  return Math.round(metricScore * Math.min(1, 0.55 + 0.6 * confidence) * 10) / 10;
+  return Math.round(metricScore * Math.min(1, 0.7 + 0.45 * confidence) * 10) / 10;
 }
 
 /** Building blocks for the other movements (moves.js). */
-export const H = { I, CORE, sub, add, mul, dot, len, mid, flat, unit, deg, clamp, finite, mean, pct, band, visOk, smooth, sanitizeFrames, unreadable, round };
+export const H = { I, CORE, sub, add, mul, dot, len, mid, flat, unit, deg, clamp, finite, mean, pct, band, visOk, smooth, sanitizeFrames, unreadable, round, legsOk, upperOk, footAng, scoreRules, confidenceOf };

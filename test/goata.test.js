@@ -93,3 +93,25 @@ test('hiding your feet does not help', () => {
   const hidden = synthMove('squat', { good: false }).map(f => ({ ...f, w: f.w.map((p, i) => ([29, 30, 31, 32].includes(i) ? [p[0], p[1], p[2], 0.2] : p)) }));
   assert.ok(analyzeMove('squat', hidden).score <= analyzeMove('squat', synthMove('squat', { good: false })).score + 15);
 });
+
+// A typical phone: depth squashed and noisy, heel half hidden, feet faint, 12 fps. Every move must still read, with the
+// scores spread out: an average mover in the middle, sloppy form clearly lower, standing still rejected.
+const UPPER = [0, 7, 8, 11, 12, 13, 14, 15, 16];
+const phone = (fr, legsOnly = false) => fr.filter((_, i) => i % 5 < 3).map(f => ({ ...f, ...(f.g && { g: f.g.map(v => v + rnd() * 0.004) }),
+  w: f.w.map((p, i) => {
+    let [x, y, z, v] = p;
+    if (i === 29 || i === 30) { const a = f.w[i === 29 ? 27 : 28]; x = a[0] + (x - a[0]) * 0.5; }
+    return [x + rnd() * 0.012, y + rnd() * 0.012, z * 0.4 + rnd() * 0.05, legsOnly && UPPER.includes(i) ? 0.1 : i >= 27 ? 0.6 : v];
+  }) }));
+test('phone camera: every move reads, scores spread fairly, legs-only framing still counts', () => {
+  for (const m of MOVE_IDS) {
+    const [good, avg, bad, legs, still] = [phone(synthMove(m)), phone(synthMove(m, { good: 0.5 })), phone(synthMove(m, { good: false })),
+      phone(synthMove(m), true), phone(synthMove(m, { still: true }))].map(f => analyzeMove(m, f));
+    console.log(m.padEnd(8), 'phone good', good.score, 'avg', avg.score, 'bad', bad.score, 'legs only', legs.score);
+    assert.ok(good.ok && good.score >= 85, `${m} good ${good.score ?? good.reason}`);
+    assert.ok(avg.ok && avg.score >= 60 && avg.score <= 90, `${m} average ${avg.score ?? avg.reason}`);
+    assert.ok(bad.ok && bad.score <= 62 && avg.score - bad.score >= 12, `${m} bad ${bad.score} vs average ${avg.score}`);
+    assert.ok(legs.ok && legs.score >= 80 && legs.score < good.score, `${m} legs only ${legs.score ?? legs.reason}`);
+    assert.ok(!still.ok, `${m} standing still was scored`);
+  }
+});

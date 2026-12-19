@@ -58,9 +58,9 @@ export class LiveJudge {
   checkFrame() {
     const n = this.tracker.last, v = i => (n?.[i]?.visibility ?? 0);
     const problem = !n ? 'Can’t see you · step into frame'
-      : Math.min(v(27), v(28)) < 0.5 ? 'Feet out of frame · step back'
-      : Math.max(v(0), v(7), v(8)) < 0.5 ? 'Head out of frame · step back'
-      : null;
+      : Math.min(v(27), v(28)) < 0.4 ? 'Feet out of frame · tilt down or step back'
+      : Math.min(v(25), v(26)) < 0.4 ? 'Knees out of frame · step back'
+      : null; // the head may be cut off: only the legs are needed
     const now = performance.now();
     if (!problem) { this.badSince = 0; this.warnEl.hidden = true; return; }
     this.badSince ||= now;

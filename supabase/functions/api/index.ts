@@ -3,7 +3,7 @@
 // Stateless: clients poll POST /sync; every timeout is applied lazily when someone looks at the match.
 // analysis.js / ranks.js are copies of /shared (npm run sync-shared; a test fails if they drift).
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { coachNotes, finalScore } from './analysis.js';
+import { coachNotes, finalScore, sanitizeFrames } from './analysis.js';
 import { analyzeMove, MOVES, MOVE_IDS, randomMove } from './moves.js';
 import { eloUpdate, rankFor } from './ranks.js';
 
@@ -107,6 +107,18 @@ async function logEvent(kind: string, anon: string | null, data: Record<string, 
   const { error } = await db.from('events').insert({ kind, anon, data });
   if (error) console.error('event', error);
   if (Math.random() < 0.002) await db.from('events').delete().lt('at', ago(120 * 86400_000)); // keep ~4 months
+}
+/** Keep the latest ~200 clips (body-point numbers only, never video) to tune the scoring rules against real phones. Runs after the reply. */
+function keepClip(move: string, a: any, cam: unknown, frames: unknown) {
+  if (!Array.isArray(frames) || !frames.length) return;
+  const job = (async () => {
+    await db.from('clips').insert({ move, ok: !!a.ok, score: a.ok ? a.score : null, code: a.ok ? null : a.code, cam, frames: sanitizeFrames(frames) });
+    if (Math.random() < 0.1) {
+      const old = must(await db.from('clips').select('id').order('id', { ascending: false }).range(200, 200)) as any[];
+      if (old[0]) await db.from('clips').delete().lte('id', old[0].id);
+    }
+  })().catch(e => console.error('clip', e));
+  (globalThis as any).EdgeRuntime?.waitUntil?.(job);
 }
 const guestHandle = () => `Guest-${[...crypto.getRandomValues(new Uint8Array(4))].map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('')}`;
 const ghostUrl = (path: string) => db.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
@@ -453,9 +465,13 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!m || m.id !== body?.matchId || m.state !== 'live') return { ok: false };
     const s = side(m, u.id);
     const a = analyzeMove(m.move || 'walk', body?.frames);
-    const sub = a.ok ? a : { ok: false, code: a.code, reason: a.reason, diag: a.diag }; // diag: frame counts, so failed reads can be debugged
+    // cam: the phone's camera health for this clip (frames tried, empty, model errors, GPU/CPU, speed), so failed reads can be explained
+    const cam = body?.cam && typeof body.cam === 'object' && !Array.isArray(body.cam)
+      ? Object.fromEntries(Object.entries(body.cam).slice(0, 12).map(([k, v]) => [k.slice(0, 12), typeof v === 'number' && Number.isFinite(v) ? v : String(v).slice(0, 80)])) : null;
+    const sub = a.ok ? { ...a, cam } : { ok: false, code: a.code, reason: a.reason, diag: { ...a.diag, cam } };
     const upd = must(await db.from('matches').update({ [`${s}_sub`]: sub }).eq('id', m.id).eq('state', 'live').is(`${s}_sub`, null).select('*')) as Match[];
     if (!upd.length) return { ok: false };
+    keepClip(m.move || 'walk', a, cam, body?.frames);
     await tick(upd[0]);
     return { ok: true, preview: a.ok ? { score: a.score, tier: a.tier } : { reason: a.reason } };
   },

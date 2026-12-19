@@ -82,7 +82,7 @@ export function connect(token) {
       const id = match.id;
       for (let i = 0, retried = false; i < 4; i++, retried = true) {
         try {
-          const r = await post('match/submit', { matchId: id, frames: data.frames });
+          const r = await post('match/submit', { matchId: id, frames: data.frames, cam: data.cam });
           ack?.(!r.ok && retried ? { ok: true, preview: { reason: 'walk sent · awaiting judge' } } : r);
           return schedule(0);
         } catch (e) {

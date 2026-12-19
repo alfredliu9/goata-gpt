@@ -282,7 +282,7 @@ async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 1
   finally { clearInterval(tick); if (still()) { judge?.stop({ keep: true }); bar.style.width = '100%'; ov.innerHTML = ''; } else judge?.stop(); }
 }
 function frameChip(el, tracker) {
-  const iv = setInterval(() => { const ok = tracker.visible >= 0.85; el.className = `chip ${ok ? 'good' : 'bad'}`; el.textContent = ok ? '● BODY LOCKED' : '○ SHOW HEAD TO FEET'; }, 300);
+  const iv = setInterval(() => { const ok = tracker.visible >= 0.85; el.className = `chip ${ok ? 'good' : 'bad'}`; el.textContent = ok ? '● LEGS LOCKED' : '○ SHOW HIPS TO FEET'; }, 300);
   on(() => clearInterval(iv));
 }
 
@@ -661,7 +661,7 @@ async function guide(root) {
     <h2 class="mid" style="margin-top:80px">Athletes GOATA coaches point to</h2>
     <div class="chips">${GOATS.map(([n, s]) => `<span class="chip">${esc(n)} <span class="dim">${esc(s)}</span></span>`).join('')}</div>
     <div class="pgrid" style="margin-top:80px">
-      <div class="pcell"><span class="num">3–4 m</span><div><h3 style="font-size:18px;margin-bottom:8px">Set up your camera</h3><div class="dim" style="font-size:14px">Hip height, head to feet in frame. Face the camera for every movement except the walk.</div></div></div>
+      <div class="pcell"><span class="num">3–4 m</span><div><h3 style="font-size:18px;margin-bottom:8px">Set up your camera</h3><div class="dim" style="font-size:14px">Low, around knee or hip height. Hips to feet must be in the picture; head to feet is best, since unseen upper-body rules score 50. Face the camera for every movement except the walk.</div></div></div>
       <div class="pcell"><span class="num">68%</span><div><h3 style="font-size:18px;margin-bottom:8px">How you're scored</h3><div class="dim" style="font-size:14px">Ankle bone, foot direction, knee and heel make up 68% of the score. It's scaled down if you weren't clearly in frame.</div></div></div>
       <div class="pcell"><span class="num" style="color:var(--amber)">!</span><div><h3 style="font-size:18px;margin-bottom:8px">A game, not medical advice</h3><div class="dim" style="font-size:14px">GOATA's injury claims aren't backed by peer-reviewed research yet.</div></div></div>
     </div></div>`;
