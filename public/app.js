@@ -234,11 +234,9 @@ function gate(root, { upgrade = false } = {}) {
 }
 async function requireMe(root) { if (!S.me) await gate(root); root.innerHTML = ''; }
 
-async function openCamera(withAudio) {
-  const video = { width: { ideal: 960 }, height: { ideal: 1280 }, facingMode: 'user' };
-  try { return await navigator.mediaDevices.getUserMedia({ video, audio: withAudio }); }
-  catch (e) { if (withAudio) return navigator.mediaDevices.getUserMedia({ video, audio: false }); throw e; }
-}
+// Video only: GOATA GPT never asks for the microphone, and no sound is sent or played anywhere.
+document.addEventListener('volumechange', e => { if (e.target instanceof HTMLVideoElement && !e.target.muted) e.target.muted = true; }, true);
+const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 960 }, height: { ideal: 1280 }, facingMode: 'user' }, audio: false });
 const camError = e => `<div><div class="pix" style="color:var(--red)">CAMERA BLOCKED</div><p class="dim" style="margin:8px 0 0">Allow camera access, then reload. (${esc(e.name || e.message)})</p></div>`;
 const phaseFor = p => (p < 0.45 ? ['Walk away', 'full body in frame'] : p < 0.58 ? ['Turn', 'easy'] : ['Walk back', 'toward camera']);
 
@@ -302,7 +300,7 @@ async function arena(root) {
     <div class="stage">
       <div class="tile"><span class="label">YOU · ${esc(S.me.handle)}</span><video id="lv" class="mirror" autoplay muted playsinline></video><canvas id="lc"></canvas><div class="overlay" id="ov"></div><div class="empty" id="camMsg" hidden></div></div>
       <div class="vs">VS</div>
-      <div class="tile"><span class="label" id="oppTag">OPPONENT</span><video id="rv" autoplay playsinline></video><div class="empty" id="oppEmpty"><div class="pix">WAITING</div></div>
+      <div class="tile"><span class="label" id="oppTag">OPPONENT</span><video id="rv" autoplay muted playsinline></video><div class="empty" id="oppEmpty"><div class="pix">WAITING</div></div>
         <div class="tile-tools" id="oppTools" hidden><button class="pill sm" id="hideOpp" type="button">Hide video</button><button class="pill sm" id="repOpp" type="button">Report</button></div></div>
     </div>
     <div class="bar" style="margin-top:18px"><i id="prog"></i></div>
@@ -314,7 +312,7 @@ async function arena(root) {
   let opp = null; // { id?, handle, ghost }
 
   let stream;
-  try { stream = await openCamera(true); } catch (e) { $('#camMsg').hidden = false; $('#camMsg').innerHTML = camError(e); msg('no camera'); btn.textContent = 'No camera'; return; }
+  try { stream = await openCamera(); } catch (e) { $('#camMsg').hidden = false; $('#camMsg').innerHTML = camError(e); msg('no camera'); btn.textContent = 'No camera'; return; }
   on(() => stream.getTracks().forEach(t => t.stop()));
   $('#lv').srcObject = stream;
   const idleOff = idleScan($('#lc'));
@@ -327,7 +325,7 @@ async function arena(root) {
   on(() => socket.close());
   let pc = null, rtcChain = Promise.resolve(), matchId = null;
   const onMatch = (ev, fn) => socket.on(ev, d => { if (ev === 'match:found') matchId = d.matchId; if (d?.matchId === matchId) fn(d); });
-  const closePc = () => { pc?.close(); pc = null; $('#rv').srcObject = null; $('#rv').pause(); $('#rv').removeAttribute('src'); $('#rv').muted = false; $('#rv').hidden = false; $('#oppEmpty').hidden = false; $('#oppEmpty').innerHTML = '<div class="pix">WAITING</div>'; $('#oppTag').textContent = 'OPPONENT'; $('#oppTools').hidden = true; };
+  const closePc = () => { pc?.close(); pc = null; $('#rv').srcObject = null; $('#rv').pause(); $('#rv').removeAttribute('src'); $('#rv').muted = true; $('#rv').hidden = false; $('#oppEmpty').hidden = false; $('#oppEmpty').innerHTML = '<div class="pix">WAITING</div>'; $('#oppTag').textContent = 'OPPONENT'; $('#oppTools').hidden = true; };
   on(closePc);
   const idle = text => { btn.disabled = false; btn.textContent = 'Find match'; chal.disabled = false; skip.hidden = true; msg(text); };
 
@@ -423,7 +421,7 @@ async function admin(root) {
     <div class="ghost-list" id="gList"><div class="pix">LOADING</div></div></div>`;
   const list = async () => {
     const { ghosts } = await api('/api/admin/ghosts');
-    $('#gList').innerHTML = ghosts.length ? ghosts.map(g => `<div class="glass ghost-card"><video src="${esc(g.videoUrl)}" muted playsinline preload="metadata" controls></video>
+    $('#gList').innerHTML = ghosts.length ? ghosts.map(g => `<div class="glass ghost-card"><video src="${esc(g.videoUrl)}" muted playsinline preload="metadata" controls controlslist="nodownload noplaybackrate" disablepictureinpicture></video>
       <div><b>${esc(g.label)}</b><div class="led amber" style="font-size:40px">${Math.round(g.final)}</div><div class="pix">${esc(g.tier || '')} · RATED ${g.elo}</div>
       <button class="pill sm" data-del="${g.id}" type="button" style="margin-top:10px">Remove</button></div></div>`).join('') : '<p class="dim">No ghosts yet. Add your first walk above.</p>';
     $('#gList').querySelectorAll('[data-del]').forEach(b => (b.onclick = async () => { if (!confirm('Remove this ghost? Players will stop getting it.')) return; await api(`/api/admin/ghosts/${b.dataset.del}`, { method: 'DELETE' }); list(); }));

@@ -1,6 +1,7 @@
 // Re-encode a ghost walk small before upload. Players only see it in a small arena tile, and every ghost
 // battle downloads it, so a 25 MB phone clip becomes ~1–2 MB (640px long side, ~0.7 Mbps, no audio).
-// Plays the clip once in real time (≤20s). Falls back to the original file if the browser can't record.
+// Plays the clip once in real time (≤20s). The copy is always silent, so it's kept even if it isn't smaller.
+// Falls back to the original file only if the browser can't record (ghost playback is muted either way).
 const TYPES = ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
 export async function shrinkVideo(file, { longSide = 640, kbps = 700, maxS = 20, onProgress } = {}) {
@@ -35,7 +36,7 @@ export async function shrinkVideo(file, { longSide = 640, kbps = 700, maxS = 20,
     v.pause(); rec.stop(); await stopped;
     const mime = type.split(';')[0];
     const out = new Blob(chunks, { type: mime });
-    if (!out.size || out.size >= file.size) return file;
+    if (!out.size) return file;
     return new File([out], `ghost.${mime === 'video/mp4' ? 'mp4' : 'webm'}`, { type: mime });
   } catch { return file; } finally { URL.revokeObjectURL(url); }
 }
