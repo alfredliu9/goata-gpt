@@ -311,3 +311,24 @@ html, body { overflow-x: clip; }                       /* nothing can push the p
   .rung { min-height: 120px; }
   nav { gap: 10px; }
 }
+
+/* ---------- live judging on the camera tile ---------- */
+.live { position: absolute; inset: 0; z-index: 5; pointer-events: none; --live: var(--ice); }
+.live.watch-only .live-score, .live.watch-only .live-feed { display: none; }
+.live-score { position: absolute; top: 0; right: 0; padding: 8px 12px 10px; background: var(--abyss); border-left: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); text-align: right; min-width: 104px; }
+.live-score .ls-k, .live-score .ls-t { display: block; font: 700 11px var(--led); color: var(--steel); letter-spacing: .04em; }
+.live-score .ls-t { color: var(--live); }
+.live-score b { display: block; font: 900 44px/1 var(--led); color: var(--live); margin: 2px 0; font-variant-numeric: tabular-nums; }
+.live-warn { position: absolute; left: 50%; top: 108px; white-space: nowrap; transform: translateX(-50%); max-width: 92%; padding: 8px 14px; background: var(--red); color: #fff; font: 800 14px var(--led); text-align: center; animation: blink 1s steps(2) infinite; }
+.live-feed { position: absolute; left: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.lf { display: flex; align-items: baseline; gap: 8px; padding: 5px 10px; background: rgba(4,10,28,.82); border-left: 3px solid var(--steel);
+  animation: lf-in .25s steps(4) both, lf-out .4s 1.8s ease-in forwards; will-change: transform, opacity; }
+.lf b { font: 900 20px var(--led); font-variant-numeric: tabular-nums; }
+.lf span { font: 600 13px var(--body); color: var(--ice); }
+.lf.up { border-color: var(--amber); } .lf.up b { color: var(--amber); }
+.lf.down { border-color: var(--red); } .lf.down b { color: var(--red); }
+.lf.even b { color: var(--steel); }
+@keyframes lf-in { from { transform: translateX(-24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes lf-out { to { transform: translateY(-10px); opacity: 0; } }
+@media (max-width: 560px) { .live-score b { font-size: 34px; } .live-score { min-width: 86px; padding: 6px 10px 8px; } .lf b { font-size: 17px; } .lf span { font-size: 12px; } .live-warn { top: 92px; font-size: 13px; padding: 7px 12px; } }
+@media (prefers-reduced-motion: reduce) { .live-warn { animation: none; } }

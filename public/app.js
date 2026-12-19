@@ -7,6 +7,7 @@ import { PILLARS, WOATA } from '/shared/analysis.js';
 import { synthPose } from '/shared/synth.js';
 import { connect, call } from './net.js';
 import { shrinkVideo } from './shrink.js';
+import { LiveJudge } from './live.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -240,16 +241,18 @@ const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { width: {
 const camError = e => `<div><div class="pix" style="color:var(--red)">CAMERA BLOCKED</div><p class="dim" style="margin:8px 0 0">Allow camera access, then reload. (${esc(e.name || e.message)})</p></div>`;
 const phaseFor = p => (p < 0.45 ? ['Walk away', 'full body in frame'] : p < 0.58 ? ['Turn', 'easy'] : ['Walk back', 'toward camera']);
 
-async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000 }) {
+async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000 }, judge) {
+  judge?.watch();
   for (let s = Math.ceil(countdownMs / 1000); s > 0; s--) { ov.innerHTML = `<div><b>${s}</b><small>STEP BACK</small></div>`; await sleep(1000); }
   tracker.hud.reset();
+  judge?.start();
   const t0 = performance.now(); let lastPhase = '';
   const tick = setInterval(() => {
     const p = Math.min(1, (performance.now() - t0) / recordMs), [big, small] = phaseFor(p);
     if (big !== lastPhase) { lastPhase = big; ov.innerHTML = `<div><b>${big}</b><small>${small.toUpperCase()}</small></div>`; }
     bar.style.width = `${p * 100}%`;
   }, 100);
-  try { return await tracker.record(recordMs, 0); } finally { clearInterval(tick); bar.style.width = '100%'; ov.innerHTML = ''; }
+  try { return await tracker.record(recordMs, 0); } finally { clearInterval(tick); judge?.stop({ keep: true }); bar.style.width = '100%'; ov.innerHTML = ''; }
 }
 function frameChip(el, tracker) {
   const iv = setInterval(() => { const ok = tracker.visible >= 0.85; el.className = `chip ${ok ? 'good' : 'bad'}`; el.textContent = ok ? '● BODY LOCKED' : '○ SHOW HEAD TO FEET'; }, 300);
@@ -319,6 +322,8 @@ async function arena(root) {
   const tracker = new Tracker($('#lv'), $('#lc'));
   msg('loading body model'); await loadPose(); idleOff(); await tracker.start(); on(() => tracker.stop());
   frameChip($('#fm'), tracker);
+  const judge = new LiveJudge($('#lv').parentElement, tracker);
+  on(() => judge.stop());
 
   const ice = (await api('/api/ice').catch(() => null))?.iceServers || [{ urls: 'stun:stun.l.google.com:19302' }];
   const socket = connect(S.token);
@@ -353,7 +358,7 @@ async function arena(root) {
   socket.on('queue:cancelled', ({ reason }) => idle(reason));
 
   onMatch('match:found', async ({ initiator, opponent, ghost, casual }) => {
-    chalBox.hidden = true; chal.disabled = true;
+    chalBox.hidden = true; chal.disabled = true; judge.stop();
     opp = opponent;
     $('#oppTag').textContent = `${ghost ? 'GHOST · ' : ''}${opponent.handle}${opponent.guest ? ' · GUEST' : ` · ${opponent.elo}`}`;
     if (ghost) {
@@ -383,7 +388,7 @@ async function arena(root) {
   onMatch('match:go', async ({ countdownMs, recordMs }) => {
     skip.hidden = true; msg('live');
     if (opp?.ghost) setTimeout(() => { const rv = $('#rv'); if (!rv.getAttribute('src')) return; rv.currentTime = 0; rv.play().catch(() => {}); $('#oppEmpty').hidden = true; }, countdownMs);
-    const data = await guidedRecord(tracker, ov, prog, { countdownMs, recordMs });
+    const data = await guidedRecord(tracker, ov, prog, { countdownMs, recordMs }, judge);
     msg('uploading scan');
     socket.emit('match:submit', data, ack => msg(ack?.ok ? (ack.preview.score != null ? `form ${ack.preview.score} · awaiting judge` : ack.preview.reason) : 'rejected'));
   });

@@ -104,11 +104,25 @@ function smooth(frames) { // 3-tap centred moving average on coordinates (visibi
   });
 }
 
-/** Core analysis. Returns { ok, score, confidence, tier, metrics[], stats } or { ok:false, reason }. */
-export function analyzeGait(rawFrames) {
+/** Why a clip couldn't be read, in words a player can act on. */
+function unreadable(frames, valid) {
+  const diag = { frames: frames.length, valid: valid.length };
+  if (frames.length < 20) return { ok: false, code: 'no_body', diag,
+    reason: frames.length < 5 ? 'GOATA GPT couldn\u2019t find you on camera. Stand where your whole body is in the picture before the countdown ends.'
+      : `Your camera only tracked ${frames.length} moments of your walk. Use good light, close other apps, and keep this tab open while you walk.` };
+  const seen = idx => frames.filter(f => idx.every(i => visOk(f.w, i, 0.3))).length / frames.length;
+  diag.feet = round(seen([I.lAn, I.rAn]), 2); diag.knees = round(seen([I.lKn, I.rKn]), 2); diag.upper = round(seen([I.lSh, I.rSh, I.lHip, I.rHip]), 2);
+  if (diag.feet < 0.6 && diag.upper > diag.feet) return { ok: false, code: 'feet', diag,
+    reason: 'Your feet were out of frame. Put the phone at hip height and stand further back so head to feet fits the whole time.' };
+  return { ok: false, code: 'body', diag, reason: 'Not enough of your full body was visible. Keep head to feet in frame the whole time, in good light.' };
+}
+
+/** Core analysis. Returns { ok, score, confidence, tier, metrics[], stats } or { ok:false, code, reason, diag }.
+ *  requireWalk: reject clips without real walking (standing still would otherwise score on posture alone). */
+export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
   const frames = smooth(sanitizeFrames(rawFrames));
   const valid = frames.filter(f => CORE.every(i => visOk(f.w, i, 0.3)) && mean(CORE.map(i => f.w[i][3])) >= 0.55);
-  if (valid.length < 20) return { ok: false, reason: 'Not enough of your full body was visible. Keep head-to-feet in frame the whole time.' };
+  if (valid.length < 20) return unreadable(frames, valid);
 
   const S = { fpa: [], swingFpa: [], valgus: [], arch: [], headLat: [], stanceLat: [], earTilt: [], pelvis: [], trunkLat: [], trunkFwd: [], head: [], shTilt: [],
     wrist: [[], []], ankle: [[], []], thigh: [[], []], width: [], legLen: [], dAnk: [], t: [] };
@@ -207,6 +221,10 @@ export function analyzeGait(rawFrames) {
     stepWidth: pct(S.width, 0.5),
     rhythm: cadence,
   };
+
+  if (requireWalk && (steps.length < 3 || !(values.hipDrive >= 12)))
+    return { ok: false, code: 'no_walk', diag: { frames: frames.length, valid: valid.length, steps: steps.length, hipDrive: round(values.hipDrive, 1) },
+      reason: 'No walk detected. Walk away from the camera, turn, and walk back.' };
 
   let wSum = 0, sSum = 0, wAll = 0;
   const metrics = Object.entries(PILLARS).map(([key, p]) => {

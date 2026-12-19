@@ -408,7 +408,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!m || m.id !== body?.matchId || m.state !== 'live') return { ok: false };
     const s = side(m, u.id);
     const a = analyzeGait(body?.frames);
-    const sub = a.ok ? a : { ok: false, reason: a.reason };
+    const sub = a.ok ? a : { ok: false, code: a.code, reason: a.reason, diag: a.diag }; // diag: frame counts, so failed reads can be debugged
     const upd = must(await db.from('matches').update({ [`${s}_sub`]: sub }).eq('id', m.id).eq('state', 'live').is(`${s}_sub`, null).select('*')) as Match[];
     if (!upd.length) return { ok: false };
     await tick(upd[0]);

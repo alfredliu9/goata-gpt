@@ -4,6 +4,7 @@ import { BodyHUD } from './hud.js';
 const VER = '0.10.14';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 const r3 = v => Math.round(v * 1000) / 1000;
+const LITE = matchMedia('(pointer: coarse)').matches; // phones: skip the GPU-heavy glow on the camera overlay
 
 let landmarkerP, lastTs = 0;
 const nextTs = () => (lastTs = Math.max(lastTs + 1, performance.now()));
@@ -48,7 +49,10 @@ export class Tracker {
       if (this.video.readyState >= 2 && now - last >= this.minGap) {
         last = now;
         if (this.canvas.width !== this.video.videoWidth) { this.canvas.width = this.video.videoWidth; this.canvas.height = this.video.videoHeight; }
+        const d0 = performance.now();
         const res = this.lm.detectForVideo(this.video, nextTs());
+        this.detMs = (this.detMs ?? 30) * 0.9 + (performance.now() - d0) * 0.1; // how long the body model takes on this device
+        this.hud.lite = LITE || this.detMs > 45;
         const n = res.landmarks?.[0];
         this.last = n || null;
         this.visible = n ? [11, 12, 23, 24, 25, 26, 27, 28].filter(i => (n[i].visibility ?? 0) > 0.5).length / 8 : 0;

@@ -23,6 +23,19 @@ test('rejects junk and partial footage', () => {
   assert.equal(analyzeGait(hidden).ok, false);
 });
 
+test('standing still is not a walk', () => {
+  const still = synthWalk().map(f => ({ ...f, w: synthWalk()[10].w }));
+  const r = analyzeGait(still);
+  assert.equal(r.ok, false); assert.equal(r.code, 'no_walk');
+  assert.ok(analyzeGait(still, { requireWalk: false }).ok, 'live preview can still read a standing pose');
+});
+
+test('says why a clip failed', () => {
+  const noFeet = synthWalk().map(f => ({ ...f, w: f.w.map((p, i) => ([27, 28, 29, 30, 31, 32].includes(i) ? [p[0], p[1], p[2], 0.05] : p)) }));
+  assert.equal(analyzeGait(noFeet).code, 'feet');
+  assert.equal(analyzeGait(synthWalk().slice(0, 8)).code, 'no_body');
+});
+
 test('elo + ranks', () => {
   const [a, b] = eloUpdate(1000, 1000, 1, 0, 0);
   assert.equal(a, 1020); assert.equal(b, 980);

@@ -66,7 +66,7 @@ export class BodyHUD {
       ctx.closePath(); ctx.stroke();
       // contour rings sliding along the limb
       ctx.setLineDash([]);
-      for (let k = 0; k < 3; k++) {
+      for (let k = 0; k < (this.lite ? 1 : 3); k++) {
         const f = ((t / 900 + k / 3 + a * 0.13) % 1), cx = A.x + (B.x - A.x) * f, cy = A.y + (B.y - A.y) * f;
         ctx.strokeStyle = `rgba(78,122,252,${0.5 * Math.sin(f * Math.PI)})`;
         ctx.beginPath(); ctx.ellipse(cx, cy, r, r * 0.32, ang + Math.PI / 2, 0, Math.PI * 2); ctx.stroke();
@@ -129,7 +129,7 @@ export class BodyHUD {
 
     // 6 — skeleton core with glow
     ctx.globalAlpha = solid; ctx.lineCap = 'round';
-    ctx.shadowColor = C.violet; ctx.shadowBlur = 12 * u;
+    ctx.shadowColor = C.violet; ctx.shadowBlur = this.lite ? 0 : 12 * u;
     for (const [a, b] of BONES) {
       if (!ok(a, b)) continue;
       const key = `${a}-${b}`;
@@ -182,7 +182,7 @@ export class BodyHUD {
     // 8b — head lock: ring + crosshair centred between the ears
     if (P[7].v > 0.4 && P[8].v > 0.4 && ok(11, 12)) {
       const hx = (P[7].x + P[8].x) / 2, hy = (P[7].y + P[8].y) / 2, hr = Math.max(Math.hypot(P[11].x - P[12].x, P[11].y - P[12].y) * 0.42, bh * 0.055);
-      ctx.globalAlpha = solid; ctx.strokeStyle = C.core; ctx.lineWidth = 2 * u; ctx.shadowColor = C.violet; ctx.shadowBlur = 10 * u;
+      ctx.globalAlpha = solid; ctx.strokeStyle = C.core; ctx.lineWidth = 2 * u; ctx.shadowColor = C.violet; ctx.shadowBlur = this.lite ? 0 : 10 * u;
       ctx.beginPath(); ctx.arc(hx, hy, hr, 0, 7); ctx.stroke(); ctx.shadowBlur = 0;
       ctx.strokeStyle = 'rgba(143,176,255,.7)'; ctx.lineWidth = u; const a0 = -t / 700;
       for (let k = 0; k < 4; k++) { ctx.beginPath(); ctx.arc(hx, hy, hr + 7 * u, a0 + k * 1.571, a0 + k * 1.571 + 0.7); ctx.stroke(); }
