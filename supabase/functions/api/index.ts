@@ -101,6 +101,13 @@ async function sendCode(email: string, code: string) {
       html: `<div style="font-family:Arial,sans-serif;font-size:16px;color:#111"><p>Your GOATA GPT sign-in code:</p><p style="font-size:32px;font-weight:700;letter-spacing:6px;margin:8px 0">${code}</p><p style="color:#555">It expires in 10 minutes. If you didn't ask for it, ignore this email.</p></div>` }) });
   if (!r.ok) { console.error('resend', r.status, await r.text()); fail(502, 'Could not send the email. Try again in a minute.'); }
 }
+/** Private site metrics (admin page). No cookies, no third parties; anon is a random id the browser keeps. */
+const EVENT_KINDS = new Set(['visit', 'camera', 'play', 'matched', 'video', 'finished']);
+async function logEvent(kind: string, anon: string | null, data: Record<string, unknown>) {
+  const { error } = await db.from('events').insert({ kind, anon, data });
+  if (error) console.error('event', error);
+  if (Math.random() < 0.002) await db.from('events').delete().lt('at', ago(120 * 86400_000)); // keep ~4 months
+}
 const guestHandle = () => `Guest-${[...crypto.getRandomValues(new Uint8Array(4))].map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('')}`;
 const ghostUrl = (path: string) => db.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
 
@@ -298,6 +305,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
       ? await db.from('players').update({ handle, email, is_guest: false }).eq('id', cur.id).select('*').single()
       : await db.from('players').insert({ handle, email }).select('*').single();
     if (r.error) fail(r.error.code === '23505' ? 409 : 500, r.error.code === '23505' ? 'That handle is taken.' : 'Could not create account.');
+    await logEvent('signup', null, { fromGuest: cur?.is_guest ? '1' : '0' });
     return finishLogin(r.data as Player);
   },
   'POST auth/logout': async ({ req }) => {
@@ -316,6 +324,15 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { user: shown(u!), logbook: await logbook(id) };
   },
 
+  /** Site metrics from the browser (sent with sendBeacon, so the body may arrive as text/plain). */
+  'POST event': async ({ body }) => {
+    const kind = String(body?.kind || ''), anon = String(body?.anon || '');
+    if (!EVENT_KINDS.has(kind) || !/^[a-z0-9]{8,40}$/.test(anon) || !throttle(`e:${anon}`, 30, 60_000)) return { ok: false };
+    const data = body?.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
+    const clean = Object.fromEntries(Object.entries(data).slice(0, 8).map(([k, v]) => [k.slice(0, 20), String(v).slice(0, 80)]));
+    await logEvent(kind, anon, clean);
+    return { ok: true };
+  },
   'POST report': async ({ req, body }) => {
     const u = (await me(req))!, reported = String(body?.userId || '');
     if (!/^[0-9a-f-]{36}$/.test(reported) || reported === u.id || !(await playerById(reported))) fail(400, 'Unknown player.');
@@ -457,6 +474,11 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
 
   // --- admin ---
   'GET admin/stats': async ({ req }) => { await admin(req); return must(await db.rpc('goata_stats', { detail: true })); },
+  'GET admin/metrics': async ({ req }) => {
+    await admin(req);
+    const days = Number(new URL(req.url).searchParams.get('days')) || 7;
+    return must(await db.rpc('goata_metrics', { days }));
+  },
   'GET admin/ghosts': async ({ req }) => {
     await admin(req);
     const gs = must(await db.from('ghosts').select('id,label,elo,final,result,active,created,video_path,move').eq('active', true).order('created', { ascending: false })) as any[];

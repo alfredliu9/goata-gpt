@@ -374,3 +374,13 @@ a.pod:hover { border-color: var(--signal); }
   .overlay .cd .mv-card span:last-child { font-size: 13px; }
 }
 .lb-cell { display: flex; flex-direction: column; } .lb-cell > .pix { flex: 1; }
+
+/* admin metrics */
+.metrics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0 16px; }
+.mrow { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 44px 64px; gap: 10px; align-items: center; font-size: 14px; }
+.mrow > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrow b { text-align: right; font-weight: 600; }
+.mv-table { display: grid; margin-top: 12px; overflow-x: auto; }
+.mv-tr { display: grid; grid-template-columns: 140px 56px 56px 56px minmax(180px, 1fr); gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; min-width: 520px; }
+.mv-tr.head { border-top: 0; color: var(--steel); font-size: 12px; }
+@media (max-width: 560px) { .metrics-grid { grid-template-columns: 1fr; } }
