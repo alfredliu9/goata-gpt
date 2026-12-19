@@ -50,29 +50,29 @@ function band(v, [hardLo, idealLo, idealHi, hardHi]) {
 // knee tracking and heel turn-in dominate every rating; arms, rhythm and hip drive never came up, so they only break ties.
 // Bands are still estimates until checked against rated clips.
 export const PILLARS = {
-  arch:        { label: 'Ankle Bone High', law: 'Inside Ankle Bone High', unit: '%', weight: 20, band: [-1e9, -1e9, 1.5, 6],
+  arch:        { label: 'Ankle Bone High', flaw: 'Arch collapsing', law: 'Inside Ankle Bone High', unit: '%', weight: 20, band: [-1e9, -1e9, 1.5, 6],
     cue: 'IABH: keep the inside ankle bone high the whole time. Don’t let the arch collapse as the foot loads.' },
-  footAngle:   { label: 'Feet Straight', law: 'Feet Straight', unit: '°', weight: 18, band: [-16, -9, 3, 12],
+  footAngle:   { label: 'Feet Straight', flaw: 'Toes flaring out', law: 'Feet Straight', unit: '°', weight: 18, band: [-16, -9, 3, 12],
     cue: 'Second toe straight, or slightly in. Toes pointing out is the #1 WOATA tell.' },
-  kneeTrack:   { label: 'Knee Over Pinky Toe', law: 'Bow', unit: '%', weight: 16, band: [-1e9, -1e9, 0, 6],
+  kneeTrack:   { label: 'Knee Over Pinky Toe', flaw: 'Knee caving in', law: 'Bow', unit: '%', weight: 16, band: [-1e9, -1e9, 0, 6],
     cue: 'Bow the leg: knee travels out over the pinky toe. Never let it cave inside the foot.' },
-  heelWhip:    { label: 'Heel Turns Away', law: 'Feet Straight', unit: '°', weight: 14, band: [-1e9, -1e9, 6, 20],
+  heelWhip:    { label: 'Heel Turns Away', flaw: 'Heel whip', law: 'Feet Straight', unit: '°', weight: 14, band: [-1e9, -1e9, 6, 20],
     cue: 'As the foot leaves the ground, the heel turns away, not in. No heel flick.' },
-  columnShift: { label: 'Column Shift', law: 'Bow', unit: 'r', weight: 10, band: [-0.3, 0.3, 1, 1.01],
+  columnShift: { label: 'Column Shift', flaw: 'No column shift', law: 'Bow', unit: 'r', weight: 10, band: [-0.3, 0.3, 1, 1.01],
     cue: 'Stack your head over the loaded leg each step, moving column to column with no waddle.' },
-  stepWidth:   { label: 'Feet Close', law: 'Feet Straight', unit: '×hip', weight: 8, band: [0.15, 0.55, 1.05, 1.8],
+  stepWidth:   { label: 'Feet Close', flaw: 'Feet too wide / narrow', law: 'Feet Straight', unit: '×hip', weight: 8, band: [0.15, 0.55, 1.05, 1.8],
     cue: 'About a fist between the feet. Land under you, never on a tightrope.' },
-  posture:     { label: 'Spine Stacked', law: 'Head Control', unit: '°', weight: 8, band: [-1e9, -1e9, 5, 18],
+  posture:     { label: 'Spine Stacked', flaw: 'Hunched', law: 'Head Control', unit: '°', weight: 8, band: [-1e9, -1e9, 5, 18],
     cue: 'Spine tall and straight, head stacked over the hips, ears level.' },
-  pelvis:      { label: 'Level Pelvis', law: 'Back Chain Dominant', unit: '°', weight: 2, band: [-1e9, -1e9, 7, 16],
+  pelvis:      { label: 'Level Pelvis', flaw: 'Hip dropping', law: 'Back Chain Dominant', unit: '°', weight: 2, band: [-1e9, -1e9, 7, 16],
     cue: 'Load the standing glute so the opposite hip doesn’t drop.' },
-  hipDrive:    { label: 'Back-Chain Drive', law: 'Back Chain Dominant', unit: '°', weight: 1, band: [8, 26, 55, 80],
+  hipDrive:    { label: 'Back-Chain Drive', flaw: 'Reaching with the foot', law: 'Back Chain Dominant', unit: '°', weight: 1, band: [8, 26, 55, 80],
     cue: 'Drive from the hip and back chain. Don’t reach with the foot.' },
-  armSwing:    { label: 'Free Arm Swing', law: 'Corner (release)', unit: '%', weight: 1, band: [8, 25, 90, 140],
+  armSwing:    { label: 'Free Arm Swing', flaw: 'Stiff arms', law: 'Corner (release)', unit: '%', weight: 1, band: [8, 25, 90, 140],
     cue: 'Arms swing freely from the shoulder, same amount both sides.' },
-  opposition:  { label: 'Opposition', law: 'Corner (release)', unit: 'r', weight: 1, band: [-0.1, 0.45, 1, 1.01],
+  opposition:  { label: 'Opposition', flaw: 'Arms out of sync', law: 'Corner (release)', unit: 'r', weight: 1, band: [-0.1, 0.45, 1, 1.01],
     cue: 'Opposite arm with opposite leg.' },
-  rhythm:      { label: 'Smooth Stride', law: 'Head Control', unit: 'spm', weight: 1, band: [0, 0, 100, 100],
+  rhythm:      { label: 'Smooth Stride', flaw: 'Uneven stride', law: 'Head Control', unit: 'spm', weight: 1, band: [0, 0, 100, 100],
     cue: 'Smooth, relaxed stride at an even pace.' },
 };
 
@@ -91,7 +91,8 @@ export function sanitizeFrames(frames, maxFrames = 700) {
     if (!f || !Number.isFinite(f.t) || f.t <= lastT || !Array.isArray(f.w) || f.w.length !== 33) continue;
     const w = f.w.map(p => (Array.isArray(p) && p.length === 4 && p.every(Number.isFinite) ? p.map(Number) : null));
     if (w.some(p => !p || Math.abs(p[0]) > 3 || Math.abs(p[1]) > 3 || Math.abs(p[2]) > 3)) continue;
-    out.push({ t: f.t, w });
+    const g = Array.isArray(f.g) && f.g.length === 3 && f.g.every(v => Number.isFinite(v) && Math.abs(v) < 3) ? f.g.map(Number) : null;
+    out.push(g ? { t: f.t, w, g } : { t: f.t, w });
     lastT = f.t;
   }
   return out;
@@ -100,7 +101,7 @@ export function sanitizeFrames(frames, maxFrames = 700) {
 function smooth(frames) { // 3-tap centred moving average on coordinates (visibility untouched)
   return frames.map((f, i) => {
     const a = frames[Math.max(0, i - 1)], c = frames[Math.min(frames.length - 1, i + 1)];
-    return { t: f.t, w: f.w.map((p, j) => [0, 1, 2].map(k => (a.w[j][k] + p[k] + c.w[j][k]) / 3).concat(p[3])) };
+    return { t: f.t, w: f.w.map((p, j) => [0, 1, 2].map(k => (a.w[j][k] + p[k] + c.w[j][k]) / 3).concat(p[3])), ...(f.g && { g: f.g }) };
   });
 }
 
@@ -109,7 +110,7 @@ function unreadable(frames, valid) {
   const diag = { frames: frames.length, valid: valid.length };
   if (frames.length < 20) return { ok: false, code: 'no_body', diag,
     reason: frames.length < 5 ? 'GOATA GPT couldn\u2019t find you on camera. Stand where your whole body is in the picture before the countdown ends.'
-      : `Your camera only tracked ${frames.length} moments of your walk. Use good light, close other apps, and keep this tab open while you walk.` };
+      : `Your camera only tracked ${frames.length} moments of your move. Use good light, close other apps, and keep this tab open while you move.` };
   const seen = idx => frames.filter(f => idx.every(i => visOk(f.w, i, 0.3))).length / frames.length;
   diag.feet = round(seen([I.lAn, I.rAn]), 2); diag.knees = round(seen([I.lKn, I.rKn]), 2); diag.upper = round(seen([I.lSh, I.rSh, I.lHip, I.rHip]), 2);
   if (diag.feet < 0.6 && diag.upper > diag.feet) return { ok: false, code: 'feet', diag,
@@ -236,7 +237,7 @@ export function analyzeGait(rawFrames, { requireWalk = true } = {}) {
     wAll += p.weight;
     const has = Number.isFinite(score);
     if (has) { wSum += p.weight; sSum += score * p.weight; }
-    return { key, label: p.label, law: p.law, unit: p.unit, value: round(values[key], 2), score: has ? Math.round(score) : null, weight: p.weight, cue: p.cue };
+    return { key, label: p.label, law: p.law, unit: p.unit, value: round(values[key], 2), score: has ? Math.round(score) : null, weight: p.weight, cue: p.cue, flaw: p.flaw };
   });
 
   const coverage = valid.length / Math.max(frames.length, 1);
@@ -273,3 +274,6 @@ export function coachNotes(a) {
 export function finalScore(metricScore, _unused, confidence) {
   return Math.round(metricScore * Math.min(1, 0.55 + 0.6 * confidence) * 10) / 10;
 }
+
+/** Building blocks for the other movements (moves.js). */
+export const H = { I, CORE, sub, add, mul, dot, len, mid, flat, unit, deg, clamp, finite, mean, pct, band, visOk, smooth, sanitizeFrames, unreadable, round };

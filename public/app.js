@@ -4,6 +4,7 @@ import { initFx, onFrame, progress, enhance, countUp, scrollTop, pixelWipe } fro
 import { Jumbotron, readouts } from './jumbotron.js';
 import { RANKS, rankFor, eloUpdate } from '/shared/ranks.js';
 import { PILLARS, WOATA } from '/shared/analysis.js';
+import { MOVES, MOVE_IDS, moveName } from '/shared/moves.js';
 import { synthPose } from '/shared/synth.js';
 import { connect, call } from './net.js';
 import { shrinkVideo } from './shrink.js';
@@ -27,7 +28,7 @@ function signIn(token, user) { S.token = token; localStorage.setItem('goata.toke
 const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.name)}</span>`;
 
 // ---------- router ----------
-const routes = { '': home, arena, ranked, ladder, guide, me: profile, admin };
+const routes = { '': home, arena, ranked, ladder, guide, me: profile, admin, player: playerPage };
 let booted = false, gen = 0;
 async function route() {
   if (booted) return pixelWipe(render);
@@ -72,7 +73,7 @@ async function home(root) {
     <canvas id="jbImg"></canvas><div class="shade"></div><canvas id="jbHud"></canvas>
     <div class="copy">
       <h1 class="mega split">Move like the greats.</h1>
-      <p class="lede" style="margin-top:22px">Match with a stranger, walk away and back, and let GOATA GPT judge who moves more like the GOATs.</p>
+      <p class="lede" style="margin-top:22px">Match with a stranger, get the same GOATA movement, and let GOATA GPT judge who moves more like the GOATs.</p>
       <div class="row"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>
     </div>
     ${athletes.length ? `<aside class="board"><div class="who" id="bWho"></div><div class="what" id="bWhat"></div><div class="rows" id="bRows"></div><div class="status" id="bStatus"></div><div class="credit" id="bCredit"></div></aside>
@@ -159,7 +160,7 @@ async function ranked(root) {
     </div>
     <h2 class="mid" style="margin-top:72px">The formula</h2>
     <div class="formula">expected = 1 / (1 + 10^((opponent − you) / 400))<br>new rating = rating + K × (result − expected)</div>
-    <p class="dim" style="font-size:13px;margin-top:12px">Result is 1 for a win, 0.5 for a draw and 0 for a loss. Your walk score itself never changes your rating directly; only who won.</p>
+    <p class="dim" style="font-size:13px;margin-top:12px">Result is 1 for a win, 0.5 for a draw and 0 for a loss. Your form score itself never changes your rating directly; only who won.</p>
     <h2 class="mid" style="margin-top:72px">Ranks</h2>
     <div class="glass" style="margin-top:20px">${[...RANKS].reverse().map(r => `<div class="lrow"${me && rankFor(me.elo).name === r.name ? ' style="background:rgba(255,178,30,.07)"' : ''}><span class="led" style="color:var(--steel)">${Number.isFinite(r.min) ? r.min : 0}+</span>${rankBadge({ ...r, color: r.color })}<span></span><span class="dim" style="font-size:12px">${me && rankFor(me.elo).name === r.name ? 'You are here' : ''}</span></div>`).join('')}</div>
     <div style="margin-top:56px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div></div>`;
@@ -239,24 +240,29 @@ async function requireMe(root) { if (!S.me) await gate(root); root.innerHTML = '
 document.addEventListener('volumechange', e => { if (e.target instanceof HTMLVideoElement && !e.target.muted) e.target.muted = true; }, true);
 const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 960 }, height: { ideal: 1280 }, facingMode: 'user' }, audio: false });
 const camError = e => `<div><div class="pix" style="color:var(--red)">CAMERA BLOCKED</div><p class="dim" style="margin:8px 0 0">Allow camera access, then reload. (${esc(e.name || e.message)})</p></div>`;
-const phaseFor = p => (p < 0.45 ? ['Walk away', 'full body in frame'] : p < 0.58 ? ['Turn', 'easy'] : ['Walk back', 'toward camera']);
+const phaseFor = (move, p) => { let cur = MOVES.walk.phases[0]; for (const x of (MOVES[move] || MOVES.walk).phases) if (p >= x[0]) cur = x; return [cur[1], cur[2]]; };
+/** "This round" card: which movement both players do, and how. */
+const moveCard = (move, top = 'THIS ROUND') => { const m = MOVES[move] || MOVES.walk; return `<div class="mv-card"><span class="pix c">${top}</span><strong>${esc(m.name)}</strong><span>${esc(m.how)}</span></div>`; };
 
-async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000, label = 'STEP BACK' }, judge) {
+async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000, label = 'STEP BACK', move = 'walk', still = () => true }, judge) {
   judge?.watch();
   const until = performance.now() + countdownMs; // count down to the exact start the server gave us
-  for (let left = countdownMs; left > 0; left = until - performance.now()) {
-    ov.innerHTML = `<div><b>${Math.ceil(left / 1000)}</b><small>${label}</small></div>`;
+  for (let left = countdownMs; left > 0 && still(); left = until - performance.now()) {
+    ov.innerHTML = `<div class="cd"><div><b>${Math.ceil(left / 1000)}</b><small>${label}</small></div>${moveCard(move, 'HOW')}</div>`;
     await sleep(Math.min(1000, left % 1000 || 1000));
   }
+  if (!still()) { judge?.stop(); return null; } // the match ended during the countdown
   tracker.hud.reset();
-  judge?.start();
+  judge?.start(move);
   const t0 = performance.now(); let lastPhase = '';
   const tick = setInterval(() => {
-    const p = Math.min(1, (performance.now() - t0) / recordMs), [big, small] = phaseFor(p);
+    if (!still()) { const r = tracker.rec; if (r) { tracker.rec = null; r.resolve({ frames: [], keyframes: [] }); } return; } // match ended: stop recording
+    const p = Math.min(1, (performance.now() - t0) / recordMs), [big, small] = phaseFor(move, p);
     if (big !== lastPhase) { lastPhase = big; ov.innerHTML = `<div><b>${big}</b><small>${small.toUpperCase()}</small></div>`; }
     bar.style.width = `${p * 100}%`;
   }, 100);
-  try { return await tracker.record(recordMs, 0); } finally { clearInterval(tick); judge?.stop({ keep: true }); bar.style.width = '100%'; ov.innerHTML = ''; }
+  try { const data = await tracker.record(recordMs, 0); return still() ? data : null; }
+  finally { clearInterval(tick); if (still()) { judge?.stop({ keep: true }); bar.style.width = '100%'; ov.innerHTML = ''; } else judge?.stop(); }
 }
 function frameChip(el, tracker) {
   const iv = setInterval(() => { const ok = tracker.visible >= 0.85; el.className = `chip ${ok ? 'good' : 'bad'}`; el.textContent = ok ? '● BODY LOCKED' : '○ SHOW HEAD TO FEET'; }, 300);
@@ -317,6 +323,7 @@ async function arena(root) {
   const btn = $('#find'), skip = $('#skip'), ov = $('#ov'), prog = $('#prog'), chal = $('#chal'), chalBox = $('#chalBox');
   const joinCode = (location.hash.match(/[?&]c=([A-Za-z0-9]{6})/) || [])[1];
   let opp = null; // { id?, handle, ghost }
+  let move = 'walk'; // this match's movement
 
   let stream;
   try { stream = await openCamera(); } catch (e) { $('#camMsg').hidden = false; $('#camMsg').innerHTML = camError(e); msg('no camera'); btn.textContent = 'No camera'; return; }
@@ -336,7 +343,7 @@ async function arena(root) {
   const onMatch = (ev, fn) => socket.on(ev, d => { if (ev === 'match:found') matchId = d.matchId; if (d?.matchId === matchId) fn(d); });
   const closePc = () => { pc?.close(); pc = null; $('#rv').srcObject = null; $('#rv').pause(); $('#rv').removeAttribute('src'); $('#rv').muted = true; $('#rv').hidden = false; $('#oppEmpty').hidden = false; $('#oppEmpty').innerHTML = '<div class="pix">WAITING</div>'; $('#oppTag').textContent = 'OPPONENT'; $('#oppTools').hidden = true; };
   on(closePc);
-  const idle = text => { btn.disabled = false; btn.textContent = 'Find match'; chal.disabled = false; skip.hidden = true; msg(text); };
+  const idle = text => { ov.innerHTML = ''; btn.disabled = false; btn.textContent = 'Find match'; chal.disabled = false; skip.hidden = true; msg(text); };
 
   socket.on('connect', () => {
     idle('ready · camera low · 3–4 m back');
@@ -361,20 +368,21 @@ async function arena(root) {
   socket.on('queue:waiting', ({ ghostInMs, ghosts }) => { msg(ghosts === false ? 'searching · no ghosts yet' : `searching${ghostInMs > 0 ? ` · ghost battle in ${Math.ceil(ghostInMs / 1000)}s if no one joins` : ''}`); skip.hidden = false; skip.onclick = () => { socket.emit('queue:leave'); idle('left queue'); }; });
   socket.on('queue:cancelled', ({ reason }) => idle(reason));
 
-  onMatch('match:found', async ({ initiator, opponent, ghost, casual }) => {
+  onMatch('match:found', async ({ initiator, opponent, ghost, casual, move: mv }) => {
     chalBox.hidden = true; chal.disabled = true; judge.stop();
-    opp = opponent;
+    opp = opponent; move = MOVES[mv] ? mv : 'walk';
+    ov.innerHTML = moveCard(move);
     $('#oppTag').textContent = `${ghost ? 'GHOST · ' : ''}${opponent.handle}${opponent.guest ? ' · GUEST' : ` · ${opponent.elo}`}`;
     if (ghost) {
       const rv = $('#rv'); rv.muted = true; rv.src = opponent.videoUrl; rv.preload = 'auto'; rv.load();
-      $('#oppEmpty').innerHTML = `<div><div class="pix c">GHOST BATTLE</div><div class="led amber" style="font-size:56px;margin-top:8px">${Math.round(opponent.scoreToBeat)}</div><p class="dim" style="margin:6px 0 0">Score to beat · ${esc(opponent.tier || '')}</p></div>`;
-      msg(`ghost of ${opponent.handle} · ${opponent.rank.name}`); btn.textContent = 'In match'; skip.hidden = false;
+      $('#oppEmpty').innerHTML = `<div><div class="pix c">GHOST BATTLE</div><div class="led amber" style="font-size:56px;margin-top:8px">${Math.round(opponent.scoreToBeat)}</div><p class="dim" style="margin:6px 0 0">${esc(MOVES[move].short)} · score to beat · ${esc(opponent.tier || '')}</p></div>`;
+      msg(`ghost of ${opponent.handle} · ${MOVES[move].short}`); btn.textContent = 'In match'; skip.hidden = false;
       skip.onclick = () => { socket.emit('match:leave'); closePc(); idle('skipped'); };
       socket.emit('match:ready');
       return;
     }
     $('#oppEmpty').innerHTML = '<div class="pix c">LINKING VIDEO</div>';
-    msg(`${casual ? 'challenge · unrated · ' : 'matched · '}${opponent.handle} · ${opponent.rank.name}`); btn.textContent = 'In match'; skip.hidden = false;
+    msg(`${casual ? 'challenge · unrated · ' : 'matched · '}${opponent.handle} · ${MOVES[move].short}`); btn.textContent = 'In match'; skip.hidden = false;
     skip.onclick = () => { socket.emit('match:leave'); closePc(); idle('skipped'); };
     pc = new RTCPeerConnection({ iceServers: ice });
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
@@ -407,18 +415,19 @@ async function arena(root) {
       }
       ov.innerHTML = '';
     };
-    if (order === 2) { // they walk first
-      msg(`${opp?.handle || 'opponent'} walks first · watch`);
-      ov.innerHTML = `<div><small>${name.toUpperCase()} WALKS FIRST</small></div>`;
+    const short = MOVES[move].short.toUpperCase();
+    if (order === 2) { // they go first
+      msg(`${opp?.handle || 'opponent'} goes first · watch`);
+      ov.innerHTML = moveCard(move, `${name.toUpperCase()} GOES FIRST · THEN YOU`);
       setTimeout(() => still() && playGhost(), Math.max(0, oppStart - performance.now()));
       await sleep(Math.max(0, oppStart - performance.now()));
       if (!still()) return;
       await watch(oppStart + recordMs, `WATCHING ${name.toUpperCase()} · YOUR TURN AFTER`);
       if (!still()) return;
     }
-    setTurn('me'); msg('your turn · step back');
+    setTurn('me'); msg(`your turn · ${MOVES[move].short}`);
     if (opp?.ghost) $('#rv').pause(); // ghost has had its turn
-    const data = await guidedRecord(tracker, ov, prog, { countdownMs: Math.max(0, myStart - performance.now()), recordMs, label: order === 2 ? 'YOUR TURN · GET IN POSITION' : 'STEP BACK' }, judge);
+    const data = await guidedRecord(tracker, ov, prog, { countdownMs: Math.max(0, myStart - performance.now()), recordMs, move, still, label: order === 2 ? `YOUR TURN · ${short} · GET IN POSITION` : `${short} · GET SET` }, judge);
     if (!still()) return;
     msg('uploading scan');
     socket.emit('match:submit', data, ack => still() && msg(ack?.ok ? (ack.preview.score != null ? `form ${ack.preview.score} · ${order === 1 ? 'their turn' : 'awaiting judge'}` : ack.preview.reason) : 'rejected'));
@@ -438,7 +447,7 @@ async function arena(root) {
     const meRow = r.players.find(p => p.id === r.you), won = r.winnerId === r.you;
     const head = r.void ? 'No contest' : !r.winnerId ? 'Dead heat' : won ? 'You win' : 'They win';
     const el = $('#results');
-    el.innerHTML = `<div class="banner">${judgeTag(r.judge)}<h2 class="big split" style="margin-top:14px">${won ? `<em class="glow">${head}.</em>` : `${head}.`}</h2>${r.summary ? `<p class="dim" style="max-width:640px;margin:16px auto 0">${esc(r.summary)}</p>` : ''}</div>
+    el.innerHTML = `<div class="banner">${judgeTag(r.judge)}<div class="pix" style="margin-top:8px">${esc(moveName(r.move))}</div><h2 class="big split" style="margin-top:14px">${won ? `<em class="glow">${head}.</em>` : `${head}.`}</h2>${r.summary ? `<p class="dim" style="max-width:640px;margin:16px auto 0">${esc(r.summary)}</p>` : ''}</div>
       <div class="cards2">${[meRow, ...r.players.filter(p => p.id !== r.you)].map(p => playerCard(p, { win: p.id === r.winnerId, you: p.id === r.you })).join('')}</div>`;
     const them = r.players.find(p => p.id !== r.you);
     if (them && !them.ghost) { el.insertAdjacentHTML('beforeend', '<div style="text-align:center;margin-top:18px"><button class="pill sm" id="repRes" type="button">Report this player</button></div>'); $('#repRes').onclick = () => reportBox(el, { id: them.id, handle: them.handle }, r.matchId); }
@@ -454,33 +463,36 @@ async function admin(root) {
   root.innerHTML = `<div class="page"><h1 class="big split">Admin</h1>
     <div id="stats" class="stat-grid"><div class="pix">LOADING STATS</div></div><div id="daily"></div><div id="reps"></div>
     <h2 class="big" style="font-size:40px;margin-top:56px">Ghost videos</h2>
-    <p class="dim lede">When nobody else is in the queue for 15 seconds, players battle one of these walks. GOATA GPT scores each video once when you add it, and that score is what they have to beat.</p>
+    <p class="dim lede">When nobody else is in the queue for 15 seconds, players battle one of these clips, doing the same movement. GOATA GPT scores each video once when you add it, and that score is what they have to beat.</p>
     <form class="glass pcard ghost-form" id="gForm">
       <label>Name players see<input id="gLabel" maxlength="24" value="${esc(S.me.handle)}" required></label>
+      <label>Movement in this video<select id="gMove">${MOVE_IDS.map(id => `<option value="${id}">${esc(MOVES[id].name)}</option>`).join('')}</select></label>
       <label>Video (MP4, MOV or WebM, straight from your phone)<input id="gFile" type="file" accept="video/mp4,video/quicktime,video/webm" required></label>
-      <p class="dim" style="font-size:13px;margin:0">Walk away from the camera and back, 10–20 seconds, head to feet in frame, phone at hip height 3–4 m back.</p>
+      <p class="dim" style="font-size:13px;margin:0" id="gHow"></p>
       <button class="pill neon" type="submit" id="gGo">Add ghost</button><div class="bar"><i id="gProg"></i></div><div class="err" id="gMsg"></div>
     </form>
     <div class="ghost-list" id="gList"><div class="pix">LOADING</div></div></div>`;
   const list = async () => {
     const { ghosts } = await api('/api/admin/ghosts');
     $('#gList').innerHTML = ghosts.length ? ghosts.map(g => `<div class="glass ghost-card"><video src="${esc(g.videoUrl)}" muted playsinline preload="metadata" controls controlslist="nodownload noplaybackrate" disablepictureinpicture></video>
-      <div><b>${esc(g.label)}</b><div class="led amber" style="font-size:40px">${Math.round(g.final)}</div><div class="pix">${esc(g.tier || '')} · RATED ${g.elo}</div>
-      <button class="pill sm" data-del="${g.id}" type="button" style="margin-top:10px">Remove</button></div></div>`).join('') : '<p class="dim">No ghosts yet. Add your first walk above.</p>';
+      <div><b>${esc(g.label)}</b><div class="pix c">${esc(moveName(g.move))}</div><div class="led amber" style="font-size:40px">${Math.round(g.final)}</div><div class="pix">${esc(g.tier || '')} · RATED ${g.elo}</div>
+      <button class="pill sm" data-del="${g.id}" type="button" style="margin-top:10px">Remove</button></div></div>`).join('') : '<p class="dim">No ghosts yet. Add your first clip above.</p>';
     $('#gList').querySelectorAll('[data-del]').forEach(b => (b.onclick = async () => { if (!confirm('Remove this ghost? Players will stop getting it.')) return; await api(`/api/admin/ghosts/${b.dataset.del}`, { method: 'DELETE' }); list(); }));
   };
   list().catch(e => ($('#gList').innerHTML = `<p class="err">${esc(e.message)}</p>`));
+  const how = () => { const m = MOVES[$('#gMove').value]; $('#gHow').textContent = `${m.how} ${m.setup} Film about ${m.recordMs / 1000} seconds, head to feet in frame, phone at hip height.`; };
+  $('#gMove').onchange = how; how();
   const loadStats = () => adminStats().catch(e => ($('#stats').innerHTML = `<p class="err">${esc(e.message)}</p>`));
   loadStats(); const st = setInterval(loadStats, 15000); on(() => clearInterval(st));
   $('#gForm').onsubmit = async e => {
     e.preventDefault();
     const file = $('#gFile').files[0], out = $('#gMsg'), go = $('#gGo'), bar = $('#gProg');
     if (!file) return;
-    if (file.size > 400 * 1024 * 1024) { out.textContent = 'That video is over 400 MB. Trim it to the walk.'; return; }
+    if (file.size > 400 * 1024 * 1024) { out.textContent = 'That video is over 400 MB. Trim it to the movement.'; return; }
     go.disabled = true; out.textContent = '';
     try {
-      go.textContent = 'Reading your walk';
-      const { frames } = await trackFile(file, { fps: 15, maxS: 20, keyframes: 0, onProgress: p => (bar.style.width = `${Math.round(p * 50)}%`) });
+      go.textContent = 'Reading your movement';
+      const { frames } = await trackFile(file, { fps: 15, maxS: MOVES[$('#gMove').value].recordMs / 1000 + 4, keyframes: 0, onProgress: p => (bar.style.width = `${Math.round(p * 50)}%`) });
       go.textContent = 'Shrinking video';
       const small = await shrinkVideo(file, { onProgress: p => (bar.style.width = `${50 + Math.round(p * 30)}%`) });
       if (small.size > 50 * 1024 * 1024) throw new Error('This browser could not shrink the video and it is over 50 MB. Try Chrome, or trim it.');
@@ -491,7 +503,7 @@ async function admin(root) {
       const put = await fetch(up.signedUrl, { method: 'PUT', headers: { 'content-type': type, 'cache-control': 'max-age=31536000' }, body: small });
       if (!put.ok) throw new Error(`Upload failed (${put.status}).`);
       bar.style.width = '90%'; go.textContent = 'Scoring';
-      const { ghost } = await api('/api/admin/ghosts', { method: 'POST', body: JSON.stringify({ path: up.path, label: $('#gLabel').value, frames }) });
+      const { ghost } = await api('/api/admin/ghosts', { method: 'POST', body: JSON.stringify({ path: up.path, label: $('#gLabel').value, move: $('#gMove').value, frames }) });
       bar.style.width = '100%';
       out.innerHTML = `<span style="color:var(--amber)">Added. Score to beat: ${Math.round(ghost.final)} (${esc(ghost.tier)}).</span>`;
       $('#gFile').value = ''; list();
@@ -518,19 +530,63 @@ async function adminStats() {
     `<div class="lrow"><span class="pix">${new Date(r.created).toLocaleDateString()}</span><b>${esc(r.reported)}</b><span class="dim">${esc(r.reason || '')}</span><span class="pix">by ${esc(r.reporter)}</span></div>`).join('') : '<p class="dim">No reports.</p>'}</div>`;
 }
 
+const LADDER_TABS = [['elo', 'Rating'], ['log', 'Log book'], ['move', 'By movement']];
 async function ladder(root) {
-  const { users } = await api('/api/leaderboard');
-  const pod = (u, n) => u ? `<div class="glass pod p${n}" data-reveal style="--i:${n}"><div class="n">${n}</div><div class="mid" style="margin:12px 0 8px;font-size:22px">${esc(u.handle)}</div>${rankBadge(u.rank)}<div class="pix c" style="margin-top:10px">${u.elo}</div></div>` : '<div></div>';
+  const { users, logbook = [], moves = {} } = await api('/api/leaderboard');
+  let tab = 'elo', mv = MOVE_IDS[0];
   root.innerHTML = `<div class="page"><div class="pix c">SEASON 0</div><h1 class="big split" style="margin-top:12px">Ladder</h1>
-    ${users.length ? `<div class="podium">${pod(users[1], 2)}${pod(users[0], 1)}${pod(users[2], 3)}</div>
-    <div class="glass" style="overflow:hidden">${users.slice(3).map((u, i) => `<div class="lrow ${u.id === S.me?.id ? 'you' : ''}" data-reveal style="--i:${i % 10}"><span class="pix">${i + 4}</span><b>${esc(u.handle)}</b>${rankBadge(u.rank)}<span class="pix c">${u.elo}</span></div>`).join('')}</div>`
-    : `<div class="glass pcard" style="text-align:center;margin-top:40px"><div class="led amber" style="font-size:clamp(28px,4vw,44px)">No matches yet<span class="cursor"></span></div><p class="dim" style="margin:10px 0 0">The first win takes the top spot.</p><a class="pill neon" style="margin-top:20px" href="#/arena">Be first</a></div>`}</div>`;
+    <div class="tabs" role="tablist">${LADDER_TABS.map(([k, l]) => `<button class="pill sm" role="tab" data-tab="${k}" type="button">${l}</button>`).join('')}</div>
+    <div class="chips mv-chips" id="mvChips" hidden>${MOVE_IDS.map(id => `<button class="chip" data-mv="${id}" type="button">${esc(MOVES[id].short)}</button>`).join('')}</div>
+    <p class="dim" id="boardNote" style="margin:16px 0 0"></p><div id="board" role="tabpanel" aria-live="polite"></div></div>`;
+  const board = (rows, big, small, empty) => {
+    const pod = (u, n) => u ? `<a class="glass pod p${n}" href="#/player/${u.id}"><div class="n">${n}</div><div class="mid" style="margin:12px 0 8px;font-size:22px">${esc(u.handle)}</div>${small(u)}<div class="pix c" style="margin-top:10px">${big(u)}</div></a>` : '<div></div>';
+    return rows.length ? `<div class="podium">${pod(rows[1], 2)}${pod(rows[0], 1)}${pod(rows[2], 3)}</div>
+    <div class="glass" style="overflow:hidden">${rows.slice(3).map((u, i) => `<a class="lrow ${u.id === S.me?.id ? 'you' : ''}" href="#/player/${u.id}"><span class="pix">${i + 4}</span><b>${esc(u.handle)}</b>${small(u)}<span class="pix c">${big(u)}</span></a>`).join('')}</div>`
+    : `<div class="glass pcard" style="text-align:center;margin-top:28px"><div class="led amber" style="font-size:clamp(28px,4vw,44px)">${empty}<span class="cursor"></span></div><p class="dim" style="margin:10px 0 0">The first one takes the top spot.</p><a class="pill neon" style="margin-top:20px" href="#/arena">Be first</a></div>`;
+  };
+  const show = () => {
+    root.querySelectorAll('[data-tab]').forEach(b => { b.classList.toggle('neon', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); });
+    root.querySelectorAll('[data-mv]').forEach(b => { b.classList.toggle('on', b.dataset.mv === mv); b.setAttribute('aria-pressed', b.dataset.mv === mv); });
+    $('#board').dataset.tab = tab;
+    $('#mvChips').hidden = tab !== 'move';
+    const n = MOVE_IDS.length;
+    $('#boardNote').textContent = tab === 'elo' ? 'Rated GOATA-offs between accounts. Win to climb.'
+      : tab === 'log' ? `Your best score in each of the ${n} movements, added up. Out of ${n * 100}.` : `The best ${MOVES[mv].name.toLowerCase()} scores from any GOATA-off.`;
+    $('#board').innerHTML = tab === 'elo' ? board(users, u => u.elo, u => rankBadge(u.rank), 'No matches yet')
+      : tab === 'log' ? board(logbook, u => `${Math.round(u.total)} / ${n * 100}`, u => `<span class="pix">${u.moves} OF ${n} MOVES</span>`, 'No log books yet')
+      : board(moves[mv] || [], u => Math.round(u.best), u => `<span class="pix">${new Date(u.at).toLocaleDateString()}</span>`, `No ${MOVES[mv].short.toLowerCase()} yet`);
+    enhance($('#board'));
+  };
+  root.querySelectorAll('[data-tab]').forEach(b => (b.onclick = () => { tab = b.dataset.tab; show(); }));
+  root.querySelectorAll('[data-mv]').forEach(b => (b.onclick = () => { mv = b.dataset.mv; show(); }));
+  show();
+}
+
+/** One account's best score in every movement. */
+function logbookGrid(lb) {
+  const n = MOVE_IDS.length, logged = MOVE_IDS.filter(id => lb?.[id]), total = logged.reduce((a, id) => a + lb[id].best, 0);
+  return `<div class="lb-head"><h2 class="mid">Log book</h2><span class="pix c">${Math.round(total)} / ${n * 100} · ${logged.length} OF ${n} MOVES</span></div>
+    <div class="lb-grid">${MOVE_IDS.map(id => { const e = lb?.[id]; return `<div class="glass lb-cell${e ? '' : ' empty'}"><div class="pix">${esc(MOVES[id].short)}</div>
+      <div class="led lb-v">${e ? Math.round(e.best) : '--'}</div><div class="dim lb-d">${e ? new Date(e.at).toLocaleDateString() : 'Not logged yet'}</div></div>`; }).join('')}</div>`;
+}
+
+async function playerPage(root) {
+  const id = location.hash.split(/[/?]/)[2] || '';
+  const { user: u, logbook } = await api(`/api/player/${encodeURIComponent(id)}`);
+  root.innerHTML = `<div class="page"><div class="pix c">PLAYER</div><h1 class="big split" style="margin-top:12px">${esc(u.handle)}</h1>
+    <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:18px">${rankBadge(u.rank)}<span class="pix c">${u.elo} ELO</span><span class="pix">${u.wins}-${u.losses}-${u.draws}</span></div>
+    ${logbookGrid(logbook)}<div style="margin-top:32px"><a class="pill" href="#/ladder">Back to the ladder</a></div></div>`;
 }
 
 async function guide(root) {
   root.innerHTML = `<div class="page">
     <h1 class="big split">What GOATA GPT watches.</h1>
-    <p class="lede" style="margin-top:20px">Ranked by how much each counts, based on what GOATA raters mark most. Hit the top four and your score climbs.</p>
+    <p class="lede" style="margin-top:20px">Every GOATA-off is one of ${MOVE_IDS.length} movements, picked at random. You and your opponent do the same one, one at a time.</p>
+    <div class="pgrid">${MOVE_IDS.map(id => { const m = MOVES[id]; return `<div class="pcell"><span class="num">${m.recordMs / 1000}s</span>
+      <div><h3 style="font-size:20px;margin-bottom:8px">${esc(m.name)}</h3><div style="font-size:15px">${esc(m.how)}</div>
+      <div class="dim" style="font-size:13px;margin-top:8px">Judged on ${Object.values(m.rules).sort((a, b) => b.weight - a.weight).slice(0, 4).map(r => esc(r.label.toLowerCase())).join(', ')}, and more.</div></div></div>`; }).join('')}</div>
+    <h2 class="mid" style="margin-top:80px">The GOATA walk, rule by rule</h2>
+    <p class="dim" style="margin-top:12px;max-width:62ch">Ranked by how much each counts, based on what GOATA raters mark most. The same laws (feet straight, ankle bone high, knees out) carry most of the score in every movement.</p>
     <div class="pgrid">${Object.values(PILLARS).map((p, i) => `<div class="pcell"><div><span class="num">${p.weight}%</span>${p.law !== p.label ? `<div class="law">${esc(p.law)}</div>` : ''}</div>
       <div><h3 style="font-size:20px;margin-bottom:8px">${esc(p.label)}</h3><div class="dim" style="font-size:14px">${esc(p.cue)}</div></div></div>`).join('')}</div>
     <h2 class="mid" style="margin-top:80px">What costs you points</h2>
@@ -538,7 +594,7 @@ async function guide(root) {
     <h2 class="mid" style="margin-top:80px">Athletes GOATA coaches point to</h2>
     <div class="chips">${GOATS.map(([n, s]) => `<span class="chip">${esc(n)} <span class="dim">${esc(s)}</span></span>`).join('')}</div>
     <div class="pgrid" style="margin-top:80px">
-      <div class="pcell"><span class="num">3–4 m</span><div><h3 style="font-size:18px;margin-bottom:8px">Set up your camera</h3><div class="dim" style="font-size:14px">Hip height, head to feet in frame. Walk away, turn, walk back.</div></div></div>
+      <div class="pcell"><span class="num">3–4 m</span><div><h3 style="font-size:18px;margin-bottom:8px">Set up your camera</h3><div class="dim" style="font-size:14px">Hip height, head to feet in frame. Face the camera for every movement except the walk.</div></div></div>
       <div class="pcell"><span class="num">68%</span><div><h3 style="font-size:18px;margin-bottom:8px">How you're scored</h3><div class="dim" style="font-size:14px">Ankle bone, foot direction, knee and heel make up 68% of the score. It's scaled down if you weren't clearly in frame.</div></div></div>
       <div class="pcell"><span class="num" style="color:var(--amber)">!</span><div><h3 style="font-size:18px;margin-bottom:8px">A game, not medical advice</h3><div class="dim" style="font-size:14px">GOATA's injury claims aren't backed by peer-reviewed research yet.</div></div></div>
     </div></div>`;
@@ -546,7 +602,7 @@ async function guide(root) {
 
 async function profile(root) {
   await requireMe(root);
-  const { user: u, matches } = await api('/api/me');
+  const { user: u, matches, logbook } = await api('/api/me');
   setMe(u);
   if (u.isGuest) return guestProfile(root, u);
   const r = u.rank, span = r.next ? Math.min(100, ((u.elo - r.min) / (r.next.at - r.min)) * 100) : 100;
@@ -555,11 +611,13 @@ async function profile(root) {
       <div class="glass pcell" data-reveal>${rankBadge(r)}<div><div class="scorebig" data-count="${u.elo}">0</div><div class="bar" style="margin-top:12px"><i data-w="${span}"></i></div>
         <div class="pix" style="margin-top:8px">${r.next ? `${r.next.at - u.elo} TO ${esc(r.next.name)}` : 'TOP RANK'}</div></div></div>
       <div class="glass pcell" data-reveal style="--i:1"><span class="pix">RECORD</span><div class="scorebig" style="font-size:64px">${u.wins}-${u.losses}-${u.draws}</div></div>
-      <div class="glass pcell" data-reveal style="--i:2"><span class="pix">BEST WALK</span><div class="scorebig" data-count="${Math.round(u.bestScore)}">0</div></div>
+      <div class="glass pcell" data-reveal style="--i:2"><span class="pix">BEST SCORE</span><div class="scorebig" data-count="${Math.round(u.bestScore)}">0</div></div>
     </div>
+    ${logbookGrid(logbook)}
+    <h2 class="mid" style="margin-top:48px">Recent GOATA-offs</h2>
     <div class="glass" style="margin-top:16px;overflow:hidden">${matches.length ? matches.map((m, i) => {
       const isA = m.a === u.id, d = isA ? m.a_delta : m.b_delta, res = !m.winner ? 'DRAW' : m.winner === u.id ? 'WIN' : 'LOSS';
-      return `<div class="lrow" data-reveal style="--i:${i}"><span class="pix ${res === 'WIN' ? 'm' : ''}">${res}</span><b>vs ${esc(isA ? m.b_handle : m.a_handle)}${m.judge === 'ghost' ? ' (ghost)' : m.judge === 'friend' ? ' (friend)' : ''}</b><span class="pix">${Math.round(isA ? m.a_score : m.b_score)}–${Math.round(isA ? m.b_score : m.a_score)}</span><span class="pix" style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span></div>`;
+      return `<div class="lrow" data-reveal style="--i:${i}"><span class="pix ${res === 'WIN' ? 'm' : ''}">${res}</span><b>vs ${esc(isA ? m.b_handle : m.a_handle)}${m.judge === 'ghost' ? ' (ghost)' : m.judge === 'friend' ? ' (friend)' : ''} <span class="dim">· ${esc(MOVES[m.move]?.short || 'Walk')}</span></b><span class="pix">${Math.round(isA ? m.a_score : m.b_score)}–${Math.round(isA ? m.b_score : m.a_score)}</span><span class="pix" style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span></div>`;
     }).join('') : '<div class="lrow"><span></span><span class="pix">NO MATCHES YET</span></div>'}</div>
     <div class="acct-line dim">${u.email ? `Signed in as ${esc(u.email)}` : 'No email on this account yet. Add one so you can sign in on any device.'}</div>
     <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">${u.isAdmin ? '<a class="pill solid" href="#/admin">Admin</a>' : ''}${u.email ? '' : '<button class="pill solid" id="addEmail">Add email</button>'}<button class="pill" id="out">Sign out</button></div></div>`;
@@ -575,7 +633,7 @@ async function signOut(warn) {
 function guestProfile(root, u) {
   root.innerHTML = `<div class="page"><div class="pix c">GUEST</div><h1 class="big split" style="margin-top:12px">${esc(u.handle)}</h1>
     <div class="glass pcard" style="max-width:620px;margin-top:20px"><p style="margin-top:0;font-size:18px">You’re playing as a guest. Matches count, but your rating and wins aren’t saved and you’re not on the ladder.</p>
-    <p class="dim">Make an account with your email to start keeping your ELO.</p>
+    <p class="dim">Make an account with your email to keep your ELO and start a log book of your best score in every movement.</p>
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button class="pill neon" id="upg">Make an account</button><button class="pill" id="out">Leave guest mode</button></div></div></div>`;
   $('#upg').onclick = async () => { await gate(root, { upgrade: true }); render(); };
   $('#out').onclick = () => signOut();

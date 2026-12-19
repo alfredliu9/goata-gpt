@@ -48,14 +48,14 @@ export function connect(token) {
       if (['done', 'cancelled'].includes(m.state)) { seen.add(m.id); return; } // finished before we saw it
       match = { id: m.id, state: 'new', opponentLeft: false };
       mode = 'match';
-      fire('match:found', { matchId: m.id, initiator: m.initiator, timing: m.timing, ghost: m.kind === 'ghost', casual: m.kind === 'friend', opponent: m.opponent });
+      fire('match:found', { matchId: m.id, initiator: m.initiator, timing: m.timing, move: m.move || 'walk', ghost: m.kind === 'ghost', casual: m.kind === 'friend', opponent: m.opponent });
     }
     (s.signals || []).forEach(msg => fire('rtc', msg));
     if (m.opponentLeft && !match.opponentLeft) { match.opponentLeft = true; fire('opponent:left', { matchId: m.id }); }
     if (m.state !== match.state) {
       const prev = match.state; match.state = m.state;
       if (m.state === 'live' && prev !== 'live') fire('match:go', { matchId: m.id, countdownMs: Math.max(0, m.startsInMs), recordMs: m.timing.recordMs,
-        oppStartsInMs: m.oppStartsInMs ?? m.startsInMs, order: m.order ?? 1, turnGapMs: m.timing.turnGapMs ?? 0 });
+        oppStartsInMs: m.oppStartsInMs ?? m.startsInMs, order: m.order ?? 1, turnGapMs: m.timing.turnGapMs ?? 0, move: m.move || 'walk' });
       if (m.state === 'judging') fire('match:judging', { matchId: m.id });
       if (m.state === 'cancelled') { seen.add(m.id); mode = 'idle'; match = null; fire('match:cancelled', { matchId: m.id, reason: m.reason }); }
       if (m.state === 'done') { seen.add(m.id); mode = 'idle'; match = null; fire('match:result', { ...m.result, matchId: m.id }); }
@@ -75,7 +75,7 @@ export function connect(token) {
     },
     'match:ready': () => match && post('match/ready', { matchId: match.id }).then(() => schedule(0)),
     'match:leave': () => { const id = match?.id; if (id) seen.add(id); mode = 'idle'; match = null; return id && post('match/leave', { matchId: id }); },
-    // The walk is the whole match, so retry it if the connection drops or the server is busy.
+    // The clip is the whole match, so retry it if the connection drops or the server is busy.
     // A retry after a lost response is refused (the first copy already counted), so treat that as sent.
     'match:submit': async (data, ack) => {
       if (!match) return;

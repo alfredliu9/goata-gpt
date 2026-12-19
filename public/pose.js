@@ -23,7 +23,9 @@ export function loadPose() {
 function toFrame(res, t) {
   const w = res.worldLandmarks?.[0], n = res.landmarks?.[0];
   if (!w || !n) return null;
-  return { t: Math.round(t), w: w.map((p, i) => [r3(p.x), r3(p.y), r3(p.z), r3(n[i].visibility ?? 0)]) };
+  const y = (a, b) => r3((n[a].y + n[b].y) / 2);
+  // g = hip, ankle and shoulder height in the picture: world landmarks are centred on the hips, so this is the only way to see a jump
+  return { t: Math.round(t), w: w.map((p, i) => [r3(p.x), r3(p.y), r3(p.z), r3(n[i].visibility ?? 0)]), g: [y(23, 24), y(27, 28), y(11, 12)] };
 }
 
 function grab(video, width = 320) {

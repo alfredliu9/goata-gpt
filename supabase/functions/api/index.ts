@@ -1,19 +1,23 @@
 // GOATA GPT backend: one Supabase Edge Function. Accounts, ladder, matchmaking, friend challenges,
-// ghost battles (pre-recorded walks), WebRTC signalling relay, rule-based judging and ELO. No paid AI.
+// ghost battles (pre-recorded clips), GOATA movements + log book, WebRTC signalling relay, rule-based judging and ELO. No paid AI.
 // Stateless: clients poll POST /sync; every timeout is applied lazily when someone looks at the match.
 // analysis.js / ranks.js are copies of /shared (npm run sync-shared; a test fails if they drift).
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { analyzeGait, coachNotes, finalScore } from './analysis.js';
+import { coachNotes, finalScore } from './analysis.js';
+import { analyzeMove, MOVES, MOVE_IDS, randomMove } from './moves.js';
 import { eloUpdate, rankFor } from './ranks.js';
 
 const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 const BUCKET = 'ghosts';
-// Players walk one at a time: first walker counts down and walks, then a gap to get in position, then the second walker.
-export const TIMING = { countdownMs: 4000, recordMs: 16000, turnGapMs: 8000, submitGraceMs: 20000, readyTimeoutMs: 45000, ghostAfterMs: 15000 };
-const MATCH_MS = TIMING.countdownMs + TIMING.recordMs + TIMING.turnGapMs + TIMING.recordMs + TIMING.submitGraceMs;
+// Players go one at a time: the first counts down and does the movement, then a gap to get in position, then the second.
+// recordMs depends on the match's movement (MOVES[move].recordMs); the value here is the walk's.
+export const TIMING = { countdownMs: 5000, recordMs: 16000, turnGapMs: 8000, submitGraceMs: 20000, readyTimeoutMs: 45000, ghostAfterMs: 15000 };
+const recMs = (m: Match) => MOVES[m.move as keyof typeof MOVES]?.recordMs ?? TIMING.recordMs;
+const matchMs = (m: Match) => TIMING.countdownMs + 2 * recMs(m) + TIMING.turnGapMs + TIMING.submitGraceMs;
+const isMove = (v: unknown): v is string => typeof v === 'string' && MOVE_IDS.includes(v);
 /** Who walks first: side a (whoever queued first, or the friend who sent the challenge). In ghost battles the ghost goes first. */
 const walksFirst = (m: Match, who: 'a' | 'b' | 'ghost') => (m.kind === 'ghost' ? who === 'ghost' : who === 'a');
-const turnStart = (m: Match, who: 'a' | 'b' | 'ghost') => t(m.go_at) + TIMING.countdownMs + (walksFirst(m, who) ? 0 : TIMING.recordMs + TIMING.turnGapMs);
+const turnStart = (m: Match, who: 'a' | 'b' | 'ghost') => t(m.go_at) + TIMING.countdownMs + (walksFirst(m, who) ? 0 : recMs(m) + TIMING.turnGapMs);
 const GHOST_MIN_CONFIDENCE = 0.5;
 
 const CORS = {
@@ -137,13 +141,18 @@ async function tick(m: Match): Promise<Match> {
 const scoreRow = (sub: any, left: boolean) => {
   const ok = sub?.ok;
   const final = ok ? finalScore(sub.score, null, sub.confidence) : 0;
-  const notes = ok ? coachNotes(sub) : { verdict: left ? 'Forfeit — left the GOATA-off.' : (sub?.reason || 'No walk submitted.'), strengths: [], fixes: [], cue: '' };
+  const notes = ok ? coachNotes(sub) : { verdict: left ? 'Forfeit — left the GOATA-off.' : (sub?.reason || 'Nothing submitted.'), strengths: [], fixes: [], cue: '' };
   return { sub, final, notes, ok: !!ok, left };
 };
 const card = (u: Player, r: ReturnType<typeof scoreRow>, before: number, after: number) => ({
   id: u.id, handle: u.handle, final: r.final, formScore: r.ok ? r.sub.score : null, confidence: r.sub?.confidence ?? 0, tier: r.sub?.tier ?? null,
   metrics: r.sub?.metrics ?? [], ...r.notes, eloBefore: before, eloAfter: after, rank: rankFor(after),
 });
+async function logBest(u: Player, r: ReturnType<typeof scoreRow>, m: Match) {
+  if (u.is_guest || !r.ok || !isMove(m.move)) return;
+  const { error } = await db.rpc('goata_log', { p: u.id, mv: m.move, score: r.final, m: m.id });
+  if (error) console.error('logbook', error);
+}
 async function applyStats(u: Player, eloAfter: number, outcome: number, final: number) {
   must(await db.from('players').update({ elo: eloAfter, peak: Math.max(u.peak, eloAfter), games: u.games + 1, wins: u.wins + +(outcome === 1),
     losses: u.losses + +(outcome === 0), draws: u.draws + +(outcome === 0.5), best_score: Math.max(u.best_score, final) }).eq('id', u.id));
@@ -163,11 +172,12 @@ async function finish(id: string): Promise<Match | null> {
     const out = A.left ? 0 : Math.abs(A.final - g.final) < 1 ? 0.5 : A.final > g.final ? 1 : 0;
     const ea = voidMatch || ua.is_guest ? ua.elo : eloUpdate(ua.elo, g.elo, out, ua.games, 99)[0];
     if (!voidMatch && !ua.is_guest) await applyStats(ua, ea, out, A.final);
-    result = { judge: 'metrics', void: voidMatch, ghost: true,
-      summary: voidMatch ? 'Your walk could not be read — no rating change.' : ua.is_guest ? 'Ghost battle as a guest. Make an account to keep your rating.' : `Ghost battle against a recorded walk. Only your rating changes.`,
+    result = { judge: 'metrics', void: voidMatch, ghost: true, move: m.move,
+      summary: voidMatch ? 'Your clip could not be read — no rating change.' : ua.is_guest ? 'Ghost battle as a guest. Make an account to keep your rating.' : 'Ghost battle against a recorded clip. Only your rating changes.',
       winnerId: voidMatch || out === 0.5 ? null : out === 1 ? ua.id : g.id,
       players: [card(ua, A, ua.elo, ea), { id: g.id, handle: `${g.label} (ghost)`, ghost: true, ...g.result, final: g.final, eloBefore: g.elo, eloAfter: g.elo, rank: rankFor(g.elo) }] };
     patch = { a_score: A.final, b_score: g.final, winner: result.winnerId, a_delta: ea - ua.elo, b_delta: 0, rated: !voidMatch && !ua.is_guest };
+    await logBest(ua, A, m);
   } else {
     const B = scoreRow(m.b_sub, m.b_left), ub = (await playerById(m.b))!;
     const oneLeft = A.left !== B.left;
@@ -178,11 +188,12 @@ async function finish(id: string): Promise<Match | null> {
     const rated = !voidMatch && m.kind === 'ranked' && !guest;
     const [ea, eb] = rated ? eloUpdate(ua.elo, ub.elo, outA, ua.games, ub.games) : [ua.elo, ub.elo];
     if (rated) { await applyStats(ua, ea, outA, A.final); await applyStats(ub, eb, 1 - outA, B.final); }
-    result = { judge: 'metrics', void: voidMatch, casual: m.kind === 'friend',
-      summary: voidMatch ? 'Neither walk could be read — no rating change.' : m.kind === 'friend' ? 'Friend 1v1 — ratings unchanged.' : guest ? 'A guest played, so ratings are unchanged. Make an account to play rated.' : null,
+    result = { judge: 'metrics', void: voidMatch, casual: m.kind === 'friend', move: m.move,
+      summary: voidMatch ? 'Neither clip could be read — no rating change.' : m.kind === 'friend' ? 'Friend 1v1 — ratings unchanged.' : guest ? 'A guest played, so ratings are unchanged. Make an account to play rated.' : null,
       winnerId: voidMatch || outA === 0.5 ? null : outA === 1 ? ua.id : ub.id,
       players: [card(ua, A, ua.elo, ea), card(ub, B, ub.elo, eb)] };
     patch = { a_score: A.final, b_score: B.final, winner: result.winnerId, a_delta: ea - ua.elo, b_delta: eb - ub.elo, rated };
+    await logBest(ua, A, m); await logBest(ub, B, m);
   }
   const done = must(await db.from('matches').update({ ...patch, result, state: 'done', finished: new Date().toISOString() }).eq('id', id).select('*').single());
   return done as Match;
@@ -205,10 +216,10 @@ async function pickGhost(u: Player) {
 /** Everything a client needs to render its arena state. */
 async function view(m: Match, pid: string) {
   const s = side(m, pid), o = other(s);
-  const base: any = { id: m.id, kind: m.kind, state: m.state, initiator: s === 'a', now: Date.now(), timing: TIMING };
+  const base: any = { id: m.id, kind: m.kind, move: m.move, state: m.state, initiator: s === 'a', now: Date.now(), timing: { ...TIMING, recordMs: recMs(m) } };
   if (m.kind === 'ghost') {
     const g = must(await db.from('ghosts').select('*').eq('id', m.ghost).single()) as any;
-    base.opponent = { id: g.id, handle: g.label, elo: g.elo, rank: rankFor(g.elo), ghost: true, scoreToBeat: g.final, tier: g.result?.tier, videoUrl: ghostUrl(g.video_path) };
+    base.opponent = { id: g.id, handle: g.label, elo: g.elo, rank: rankFor(g.elo), ghost: true, scoreToBeat: g.final, tier: g.result?.tier, videoUrl: ghostUrl(g.video_path), move: g.move };
   } else {
     const ou = (await playerById(m[o]))!;
     base.opponent = { id: ou.id, handle: ou.handle, elo: ou.elo, rank: rankFor(ou.elo), ...(ou.is_guest && { guest: true }) };
@@ -228,7 +239,7 @@ async function view(m: Match, pid: string) {
 // ---------- routes ----------
 type Ctx = { req: Request; body: any; parts: string[]; ip: string };
 const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
-  'GET config': async () => ({ timing: TIMING, email: await emailReady(),
+  'GET config': async () => ({ timing: TIMING, email: await emailReady(), moves: MOVE_IDS,
     ghosts: await cached('ghostCount', 30_000, async () => (must(await db.from('ghosts').select('id').eq('active', true)) as any[]).length) }),
   'GET health': async () => ({ ok: true }),
   'GET ice': async ({ req }) => { await me(req); return { iceServers: await iceServers() }; },
@@ -294,8 +305,16 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (tok) await db.from('sessions').delete().eq('token_hash', await sha256(tok));
     return { ok: true };
   },
-  'GET me': async ({ req }) => { const u = (await me(req))!; return { user: publicUser(u), matches: await recentMatches(u.id) }; },
-  'GET leaderboard': async () => ({ users: await ladder() }),
+  'GET me': async ({ req }) => { const u = (await me(req))!; return { user: publicUser(u), matches: await recentMatches(u.id), logbook: u.is_guest ? null : await logbook(u.id) }; },
+  'GET leaderboard': async () => ({ users: await ladder(), ...(await boards().catch(e => (console.error('boards', e), { logbook: [], moves: {} }))) }),
+  /** Anyone's public log book (accounts only). */
+  'GET player/:id': async ({ parts }) => {
+    const id = parts[1].toLowerCase();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) fail(404, 'No such player.');
+    const u = await playerById(id);
+    if (!u || u.is_guest) fail(404, 'No such player.');
+    return { user: shown(u!), logbook: await logbook(id) };
+  },
 
   'POST report': async ({ req, body }) => {
     const u = (await me(req))!, reported = String(body?.userId || '');
@@ -310,7 +329,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     const u = (await me(req))!;
     const last = must(await db.from('solo').select('created').eq('player', u.id).gt('created', ago(20_000)).limit(1)) as any[];
     if (last.length) fail(429, 'One analysis every 20s — walk it off.');
-    const a = analyzeGait(body?.frames);
+    const a = analyzeMove(isMove(body?.move) ? body.move : 'walk', body?.frames);
     if (!a.ok) fail(422, a.reason);
     const final = finalScore(a.score, null, a.confidence);
     must(await db.from('solo').insert({ player: u.id, score: final }));
@@ -347,7 +366,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     const took = must(await db.from('challenges').delete().eq('code', code).select('*')) as any[]; // single use, atomic
     if (!took.length) fail(404, 'That challenge link has expired.');
     await db.from('queue').delete().in('player', [u.id, c.host]);
-    const m = must(await db.from('matches').insert({ kind: 'friend', a: c.host, b: u.id, ready_by: ahead(TIMING.readyTimeoutMs) }).select('*').single()) as Match;
+    const m = must(await db.from('matches').insert({ kind: 'friend', a: c.host, b: u.id, move: randomMove(), ready_by: ahead(TIMING.readyTimeoutMs) }).select('*').single()) as Match;
     return { match: await view(m, u.id) };
   },
 
@@ -360,7 +379,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!m || !['connecting', 'live', 'judging'].includes(m.state)) {
       const q = must(await db.from('queue').select('*').eq('player', u.id).maybeSingle()) as any;
       if (q) {
-        const mid = must(await db.rpc('goata_join_queue', { p: u.id })) as string | null;
+        const mid = must(await db.rpc('goata_join_queue', { p: u.id, mv: randomMove() })) as string | null;
         if (mid) m = must(await db.from('matches').select('*').eq('id', mid).single()) as Match;
         else if (Date.now() - t(q.since) >= TIMING.ghostAfterMs) {
           const g = await pickGhost(u);
@@ -368,7 +387,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
           const left = g ? (must(await db.from('queue').delete().eq('player', u.id).select('player')) as any[]) : [];
           if (g && !left.length) m = await currentMatch(u.id);
           else if (g) {
-            m = must(await db.from('matches').insert({ kind: 'ghost', a: u.id, ghost: g.id, b_ready: true, ready_by: ahead(TIMING.readyTimeoutMs) }).select('*').single()) as Match;
+            m = must(await db.from('matches').insert({ kind: 'ghost', a: u.id, ghost: g.id, move: isMove(g.move) ? g.move : 'walk', b_ready: true, ready_by: ahead(TIMING.readyTimeoutMs) }).select('*').single()) as Match;
             await db.from('players').update({ last_ghost: g.id }).eq('id', u.id);
           } else out.queue = { since: t(q.since), ghosts: false };
         } else out.queue = { since: t(q.since), ghostInMs: TIMING.ghostAfterMs - (Date.now() - t(q.since)) };
@@ -407,7 +426,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     must(await db.from('matches').update({ [`${s}_ready`]: true }).eq('id', m.id));
     const goAt = Date.now();
     must(await db.from('matches').update({ state: 'live', go_at: new Date(goAt).toISOString(),
-      deadline: new Date(goAt + MATCH_MS).toISOString() })
+      deadline: new Date(goAt + matchMs(m)).toISOString() })
       .eq('id', m.id).eq('state', 'connecting').eq('a_ready', true).eq('b_ready', true));
     return { ok: true };
   },
@@ -416,7 +435,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     const m = await activeMatch(u.id);
     if (!m || m.id !== body?.matchId || m.state !== 'live') return { ok: false };
     const s = side(m, u.id);
-    const a = analyzeGait(body?.frames);
+    const a = analyzeMove(m.move || 'walk', body?.frames);
     const sub = a.ok ? a : { ok: false, code: a.code, reason: a.reason, diag: a.diag }; // diag: frame counts, so failed reads can be debugged
     const upd = must(await db.from('matches').update({ [`${s}_sub`]: sub }).eq('id', m.id).eq('state', 'live').is(`${s}_sub`, null).select('*')) as Match[];
     if (!upd.length) return { ok: false };
@@ -440,8 +459,8 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
   'GET admin/stats': async ({ req }) => { await admin(req); return must(await db.rpc('goata_stats', { detail: true })); },
   'GET admin/ghosts': async ({ req }) => {
     await admin(req);
-    const gs = must(await db.from('ghosts').select('id,label,elo,final,result,active,created,video_path').eq('active', true).order('created', { ascending: false })) as any[];
-    return { ghosts: gs.map(g => ({ id: g.id, label: g.label, elo: g.elo, final: g.final, tier: g.result?.tier, created: g.created, videoUrl: ghostUrl(g.video_path) })) };
+    const gs = must(await db.from('ghosts').select('id,label,elo,final,result,active,created,video_path,move').eq('active', true).order('created', { ascending: false })) as any[];
+    return { ghosts: gs.map(g => ({ id: g.id, label: g.label, move: g.move, elo: g.elo, final: g.final, tier: g.result?.tier, created: g.created, videoUrl: ghostUrl(g.video_path) })) };
   },
   'POST admin/ghosts/upload': async ({ req, body }) => {
     await admin(req);
@@ -456,15 +475,18 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     await admin(req);
     const path = String(body?.path || '');
     if (!/^[0-9a-f-]{36}\.(mp4|webm|mov)$/.test(path)) fail(400, 'Bad video path.');
-    const a = analyzeGait(body?.frames);
+    if (!isMove(body?.move)) fail(400, 'Pick which movement this video shows.');
+    const a = analyzeMove(body.move, body?.frames);
     if (!a.ok) fail(422, a.reason);
+    const maxS = MOVES[body.move as keyof typeof MOVES].recordMs / 1000 + 4; // players watch the ghost for one turn
+    if ((a.stats.durationS ?? 0) > maxS) fail(422, `Trim the video to about ${maxS - 4} seconds of the movement. It plays during one turn.`);
     if (a.confidence < GHOST_MIN_CONFIDENCE) fail(422, 'Too much of your body was out of frame in that video. Film head to feet, 3–4 m back.');
     const final = finalScore(a.score, null, a.confidence);
     const elo = Math.max(600, Math.min(1600, Math.round(1000 + (final - 60) * 8)));
     const label = String(body?.label || '').trim().slice(0, 24) || 'GOATA ghost';
-    const g = must(await db.from('ghosts').insert({ label, video_path: path, elo, final,
+    const g = must(await db.from('ghosts').insert({ label, video_path: path, elo, final, move: body.move,
       result: { formScore: a.score, confidence: a.confidence, tier: a.tier, metrics: a.metrics, ...coachNotes(a) } }).select('*').single()) as any;
-    return { ghost: { id: g.id, label, elo, final, tier: a.tier, videoUrl: ghostUrl(path) } };
+    return { ghost: { id: g.id, label, move: body.move, elo, final, tier: a.tier, videoUrl: ghostUrl(path) } };
   },
   'DELETE admin/ghosts/:id': async ({ req, parts }) => {
     await admin(req);
@@ -475,7 +497,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
 async function admin(req: Request) { const u = (await me(req))!; if (!u.is_admin) fail(403, 'Admins only.'); return u; }
 
 async function recentMatches(pid: string) {
-  const rows = must(await db.from('matches').select('id,kind,a,b,ghost,a_score,b_score,winner,a_delta,b_delta,created')
+  const rows = must(await db.from('matches').select('id,kind,move,a,b,ghost,a_score,b_score,winner,a_delta,b_delta,created')
     .or(`a.eq.${pid},b.eq.${pid}`).eq('state', 'done').order('created', { ascending: false }).limit(15)) as Match[];
   const ids = [...new Set(rows.flatMap(r => [r.a, r.b]).filter(Boolean))], gids = [...new Set(rows.map(r => r.ghost).filter(Boolean))];
   const ps = ids.length ? (must(await db.from('players').select('id,handle').in('id', ids)) as any[]) : [];
@@ -484,6 +506,12 @@ async function recentMatches(pid: string) {
   return rows.map(r => ({ ...r, judge: r.kind === 'ghost' ? 'ghost' : r.kind, b: r.b || r.ghost, a_handle: name.get(r.a), b_handle: name.get(r.b || r.ghost) }));
 }
 
+/** { move: { best, at, match } } for one account. */
+async function logbook(pid: string) {
+  const rows = must(await db.from('logbook').select('move,best,at,match').eq('player', pid)) as any[];
+  return Object.fromEntries(rows.filter(r => isMove(r.move)).map(r => [r.move, { best: Math.round(r.best * 10) / 10, at: r.at, match: r.match }]));
+}
+const boards = () => cached('boards', 15_000, async () => must(await db.rpc('goata_boards')) as { logbook: any[]; moves: Record<string, any[]> });
 const publicStats = () => cached('stats', 10_000, async () => must(await db.rpc('goata_stats', { detail: false })));
 const ladder = () => cached('ladder', 15_000, async () => (must(await db.from('players').select('*').eq('is_guest', false).gt('games', 0)
   .order('elo', { ascending: false }).order('wins', { ascending: false }).limit(100)) as Player[]).map(shown));
@@ -493,7 +521,7 @@ Deno.serve(async req => {
   const url = new URL(req.url);
   const parts = url.pathname.replace(/^\/(functions\/v1\/)?api\/?/, '').split('/').filter(Boolean);
   const key = `${req.method} ${parts.join('/')}`;
-  const handler = routes[key] || (parts.length === 3 && routes[`${req.method} ${parts[0]}/${parts[1]}/:id`]);
+  const handler = routes[key] || (parts.length === 3 && routes[`${req.method} ${parts[0]}/${parts[1]}/:id`]) || (parts.length === 2 && routes[`${req.method} ${parts[0]}/:id`]);
   if (!handler) return json({ error: 'Not found' }, 404);
   try {
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};

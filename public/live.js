@@ -1,20 +1,14 @@
-// Live judging overlay for the camera tile: a running form score, a "+points / −points" call on each step,
+// Live judging overlay for the camera tile: a running form score, a "+points / −points" call on each step or rep,
 // and an instant warning when the body or feet leave the frame.
 // Kept cheap so the camera never stutters: the scoring rules run on recent frames a few times a second
 // (a few ms each), never inside the camera loop, and the pop-ups are plain DOM animated with transform/opacity.
-import { analyzeGait, formTier } from '/shared/analysis.js';
+import { formTier } from '/shared/analysis.js';
+import { analyzeMove } from '/shared/moves.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const WINDOW = 160;     // recent frames scored live (~8 s at 20 fps)
 const SCORE_EVERY = 700;
 
-// short names that fit a phone screen
-const SHORT = { arch: 'Ankle bone high', footAngle: 'Feet straight', kneeTrack: 'Knee over pinky toe', heelWhip: 'Heel turns away',
-  columnShift: 'Column shift', stepWidth: 'Feet close', posture: 'Spine stacked', pelvis: 'Level pelvis', hipDrive: 'Hip drive',
-  armSwing: 'Arm swing', opposition: 'Opposition', rhythm: 'Smooth stride' };
-const FLAW = { arch: 'Arch collapsing', footAngle: 'Toes flaring out', kneeTrack: 'Knee caving in', heelWhip: 'Heel whip',
-  columnShift: 'No column shift', stepWidth: 'Feet too wide / narrow', posture: 'Hunched', pelvis: 'Hip dropping', hipDrive: 'Reaching with the foot',
-  armSwing: 'Stiff arms', opposition: 'Arms out of sync', rhythm: 'Uneven stride' };
 
 export class LiveJudge {
   constructor(tile, tracker) {
@@ -35,15 +29,15 @@ export class LiveJudge {
     this.timers.push(setInterval(() => this.checkFrame(), 250));
   }
 
-  /** Full live judging while recording. */
-  start() {
+  /** Full live judging while recording one movement. Walk: a call on each footstrike. Other moves: on each rep. */
+  start(move = 'walk') {
     this.stop();
-    Object.assign(this, { metrics: null, shown: 0, target: null, steps: this.tracker.hud.steps, lastPop: 0, recent: [], badSince: 0 });
+    Object.assign(this, { move, metrics: null, shown: 0, target: null, steps: this.tracker.hud.steps, reps: 0, lastPop: 0, recent: [], badSince: 0 });
     this.el.hidden = false; this.el.classList.remove('watch-only');
     this.vEl.textContent = '--'; this.tEl.textContent = 'READING'; this.feed.innerHTML = '';
     this.timers.push(setInterval(() => this.checkFrame(), 250));
     this.timers.push(setInterval(() => this.score(), SCORE_EVERY));
-    this.timers.push(setInterval(() => this.onStep(), 120));
+    if (move === 'walk') this.timers.push(setInterval(() => this.onStep(), 120));
     const tickNum = () => { // ease the big number toward the latest score
       if (this.target != null) {
         this.shown += (this.target - this.shown) * 0.25;
@@ -79,8 +73,10 @@ export class LiveJudge {
   score() {
     const frames = this.tracker.rec?.frames;
     if (!frames || frames.length < 20) return;
-    const a = analyzeGait(frames.slice(-WINDOW), { requireWalk: false });
+    // the walk is judged on the last few seconds; reps are counted over the whole clip so far (a few hundred frames at most)
+    const a = analyzeMove(this.move, this.move === 'walk' ? frames.slice(-WINDOW) : frames, { requireMove: false });
     if (!a.ok) return;
+    if (this.move !== 'walk' && a.stats.reps > this.reps) { this.reps = a.stats.reps; this.metrics = a.metrics.filter(m => m.score != null); this.callOut(); }
     this.metrics = a.metrics.filter(m => m.score != null);
     if (this.target == null) this.shown = a.score;
     this.target = a.score;
@@ -93,8 +89,12 @@ export class LiveJudge {
     const steps = this.tracker.hud.steps;
     if (steps === this.steps) return;
     this.steps = steps;
+    this.callOut();
+  }
+
+  callOut() {
     const now = performance.now();
-    if (now - this.lastPop < 550 || !this.metrics?.length) return;
+    if (now - this.lastPop < (this.move === 'balance' ? 1500 : 550) || !this.metrics?.length) return; // a balance hold "reps" every frame
     // the rules that matter most right now, skipping ones called in the last few steps
     const pick = [...this.metrics]
       .filter(m => !this.recent.includes(m.key))
@@ -105,7 +105,7 @@ export class LiveJudge {
     const pts = Math.round(((pick.score - 60) * pick.weight) / 40);
     const good = pick.score >= 70, bad = pick.score < 55;
     this.pop(good ? `+${Math.max(1, pts)}` : bad ? `−${Math.max(1, -pts)}` : '+0',
-      good ? SHORT[pick.key] : bad ? FLAW[pick.key] : SHORT[pick.key], good ? 'up' : bad ? 'down' : 'even');
+      bad ? pick.flaw || pick.label : pick.label, good ? 'up' : bad ? 'down' : 'even');
   }
 
   pop(points, label, kind) {

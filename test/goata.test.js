@@ -42,3 +42,54 @@ test('elo + ranks', () => {
   assert.equal(rankFor(1000).name, 'Walker');
   assert.equal(rankFor(2000).name, 'GOATA GOAT');
 });
+
+import { analyzeMove, MOVES, MOVE_IDS } from '../shared/moves.js';
+import { synthMove } from '../shared/synth.js';
+test('every movement: good form scores high, sloppy form low, standing still is rejected', () => {
+  for (const m of MOVE_IDS) {
+    const good = analyzeMove(m, synthMove(m, { good: true })), bad = analyzeMove(m, synthMove(m, { good: false })), still = analyzeMove(m, synthMove(m, { still: true }));
+    assert.ok(good.ok && good.score >= 85, `${m} good scored ${good.score ?? good.reason}`);
+    assert.ok(bad.ok && bad.score <= 55, `${m} bad scored ${bad.score ?? bad.reason}`);
+    assert.equal(still.ok, false, `${m} still`); assert.match(still.code, /no_move|no_walk/);
+    assert.ok(still.reason.length > 10);
+    const w = Object.values(MOVES[m].rules).reduce((s, r) => s + r.weight, 0);
+    assert.equal(w, 100, `${m} weights add to 100`);
+    console.log(m.padEnd(8), 'good', good.score, 'bad', bad.score, 'reps', good.stats.reps);
+  }
+});
+test('movement edge cases', () => {
+  assert.equal(analyzeMove('nope', synthMove('squat')).code, 'bad_move');
+  const noG = synthMove('jumps').map(({ t, w }) => ({ t, w })); // an old app version sends no jump-height data
+  assert.equal(analyzeMove('jumps', noG).code, 'no_move');
+  assert.equal(analyzeMove('squat', synthMove('squat').slice(0, 10)).code, 'no_body');
+  assert.ok(analyzeMove('squat', synthMove('squat').slice(0, 40), { requireMove: false }).ok, 'live preview reads a part-clip');
+  const junkG = synthMove('jumps').map(f => ({ ...f, g: ['x', 1, 2] }));
+  assert.equal(analyzeMove('jumps', junkG).code, 'no_move', 'bad jump data is dropped, not trusted');
+});
+
+// Real cameras are noisy: landmarks jitter, phones run at 15 fps, the heel hides behind the foot.
+let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 2;
+const jitter = (frames, m = 0.02) => frames.map(f => ({ ...f, w: f.w.map(p => [p[0] + rnd() * m * 0.5, p[1] + rnd() * m * 0.5, p[2] + rnd() * m, p[3]]) }));
+const at15fps = frames => frames.filter((_, i) => i % 4 !== 3);
+test('real-camera noise: good form still wins, reps still count', () => {
+  for (const m of MOVE_IDS.filter(x => x !== 'walk')) {
+    const good = analyzeMove(m, at15fps(jitter(synthMove(m, { good: true })))), bad = analyzeMove(m, at15fps(jitter(synthMove(m, { good: false }))));
+    console.log(m.padEnd(8), 'noisy good', good.score ?? good.code, 'bad', bad.score ?? bad.code, 'reps', good.stats?.reps);
+    assert.ok(good.ok && good.score >= 75, `${m} noisy good ${good.score ?? good.reason}`);
+    assert.ok(bad.ok && good.score - bad.score >= 20, `${m} noisy gap ${good.score}-${bad.score}`);
+  }
+});
+test('a resting bias in one landmark does not hide reps', () => {
+  const heelUp = synthMove('calf').map(f => ({ ...f, w: f.w.map((p, i) => ([29, 30].includes(i) ? [p[0], p[1] - 0.01, p[2], p[3]] : p)) }));
+  assert.ok(analyzeMove('calf', heelUp).stats.reps >= 5, 'calf with a heel landmark 1 cm off');
+  const apart = synthMove('jacks').map(f => ({ ...f, w: f.w.map((p, i) => ([25, 27, 29, 31].includes(i) ? [p[0] + 0.04, ...p.slice(1)] : [26, 28, 30, 32].includes(i) ? [p[0] - 0.04, ...p.slice(1)] : p)) }));
+  assert.ok(analyzeMove('jacks', apart).stats.reps >= 10, 'jacks with feet resting apart');
+});
+test('a squat is not a lunge', () => {
+  const r = analyzeMove('lunge', synthMove('squat'));
+  assert.ok(!r.ok || r.score < 60, `squats in a lunge round scored ${r.score}`);
+});
+test('hiding your feet does not help', () => {
+  const hidden = synthMove('squat', { good: false }).map(f => ({ ...f, w: f.w.map((p, i) => ([29, 30, 31, 32].includes(i) ? [p[0], p[1], p[2], 0.2] : p)) }));
+  assert.ok(analyzeMove('squat', hidden).score <= analyzeMove('squat', synthMove('squat', { good: false })).score + 15);
+});

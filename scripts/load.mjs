@@ -3,7 +3,8 @@
 // Usage: node scripts/load.mjs <players> <battlesEach> [out.json]
 // Writes the guest ids it created to out.json so they can be deleted afterwards. Each player is ~25 backend calls per battle.
 import { writeFileSync } from 'node:fs';
-import { synthWalk } from '../shared/synth.js';
+import { synthMove } from '../shared/synth.js';
+import { MOVE_IDS } from '../shared/moves.js';
 import { API } from '../public/config.js';
 
 const N = +process.argv[2] || 20, ROUNDS = +process.argv[3] || 1, OUT = process.argv[4] || 'load-guests.json';
@@ -24,7 +25,8 @@ async function call(path, token, body) {
   finally { (lat.get(route) || lat.set(route, []).get(route)).push(performance.now() - t0); note(codes, status); }
 }
 
-const good = synthWalk({ good: true }), bad = synthWalk({ good: false });
+const clips = Object.fromEntries(MOVE_IDS.map(m => [m, { good: synthMove(m, { good: true }), bad: synthMove(m, { good: false }) }]));
+const moves = {}; // how many matches got each movement
 const done = { battles: 0, cancelled: 0, stuck: 0 };
 
 async function player(i, token) {
@@ -42,8 +44,9 @@ async function player(i, token) {
       if (m?.state === 'connecting' && !readied) { readied = true; await sleep(1500 + Math.random() * 1500); call('match/ready', token, { matchId: m.id }).catch(() => {}); }
       if (m?.state === 'live' && !submitted && m.startsInMs != null) {
         submitted = true;
-        await sleep(Math.max(0, m.startsInMs) + 16_000); // countdown + recording, like a real phone
-        await call('match/submit', token, { matchId: m.id, frames: i % 2 ? good : bad }).catch(() => {});
+        if (m.order === 1) moves[m.move] = (moves[m.move] || 0) + 1;
+        await sleep(Math.max(0, m.startsInMs) + m.timing.recordMs); // countdown + recording, like a real phone
+        await call('match/submit', token, { matchId: m.id, frames: clips[m.move || 'walk'][i % 2 ? 'good' : 'bad'] }).catch(() => {});
         continue;
       }
       await sleep(m?.state === 'connecting' ? 800 : m?.state === 'judging' ? 1200 : 2500);
@@ -71,6 +74,7 @@ const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.mi
 const total = [...lat.values()].reduce((n, a) => n + a.length, 0);
 console.log(`\n${guests.length} players · ${((Date.now() - tp) / 1000).toFixed(0)}s · ${total} requests (${(total / ((Date.now() - tp) / 1000)).toFixed(1)}/s)`);
 console.log(`player-sides finished ${done.battles} · cancelled ${done.cancelled} · stuck ${done.stuck}`);
+console.log('movements', JSON.stringify(moves));
 console.log('route'.padEnd(18), 'n'.padStart(6), 'p50'.padStart(7), 'p95'.padStart(7), 'p99'.padStart(7), 'max'.padStart(7));
 for (const [r, a] of [...lat].sort((x, y) => y[1].length - x[1].length))
   console.log(r.padEnd(18), String(a.length).padStart(6), ...[0.5, 0.95, 0.99, 1].map(p => `${pct(a, p).toFixed(0)}ms`.padStart(7)));

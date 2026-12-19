@@ -2,7 +2,8 @@
 // Usage: node scripts/smoke.mjs   (creates two throwaway guests; they add to the battle and guest counts)
 // Guests are unrated, so this checks that ratings stay put. Rated ELO maths is covered by the unit tests.
 import assert from 'node:assert/strict';
-import { synthWalk } from '../test/goata.test.js';
+import { synthWalk, synthMove } from '../shared/synth.js';
+import { MOVE_IDS } from '../shared/moves.js';
 import { API } from '../public/config.js';
 
 const call = async (path, token, body, method = body ? 'POST' : 'GET') => {
@@ -38,17 +39,20 @@ assert.equal(live.state, 'live');
 const liveB = (await call('sync', b.token, {})).match;
 const [first, second] = live.order === 1 ? [live, liveB] : [liveB, live];
 assert.deepEqual([first.order, second.order], [1, 2], 'one walks first, one second');
-assert.ok(first.startsInMs > 0 && first.startsInMs <= 4000, 'first walker starts after the 4s countdown');
+assert.ok(MOVE_IDS.includes(live.move) && live.move === liveB.move, 'both players get the same movement');
+assert.equal(live.timing.recordMs, liveB.timing.recordMs);
+assert.ok(first.startsInMs > 0 && first.startsInMs <= 5000, 'first player starts after the 5s countdown');
 assert.ok(Math.abs(second.startsInMs - first.oppStartsInMs) < 3000, 'both phones agree when the second walk starts');
-assert.ok(second.startsInMs - first.startsInMs > 22000 && second.startsInMs - first.startsInMs < 26000, 'second walk starts 16s walk + 8s gap later');
-console.log('turns ok', Math.round(first.startsInMs / 1000) + 's then ' + Math.round(second.startsInMs / 1000) + 's');
-const ack = await call('match/submit', a.token, { matchId: ma.id, frames: synthWalk({ good: true }) });
+const gap = second.startsInMs - first.startsInMs - live.timing.recordMs;
+assert.ok(gap > 6000 && gap < 10000, `second player starts after the first one's clip + 8s gap (${gap})`);
+console.log('turns ok', live.move, Math.round(first.startsInMs / 1000) + 's then ' + Math.round(second.startsInMs / 1000) + 's');
+const ack = await call('match/submit', a.token, { matchId: ma.id, frames: synthMove(live.move, { good: true }) });
 assert.ok(ack.ok && ack.preview.score > 80);
-await call('match/submit', b.token, { matchId: ma.id, frames: synthWalk({ good: false }) });
+await call('match/submit', b.token, { matchId: ma.id, frames: synthMove(live.move, { good: false }) });
 const res = (await call('sync', a.token, {})).match;
 assert.equal(res.state, 'done'); assert.equal(res.result.winnerId, a.user.id);
 assert.equal(res.result.players.find(p => p.id === a.user.id).eloAfter, 1000, 'guest ratings unchanged'); assert.equal(res.result.me.elo, 1000);
-assert.match(res.result.summary, /guest/i);
+assert.match(res.result.summary, /guest/i); assert.equal(res.result.move, live.move);
 const s1 = await call('stats'); assert.ok(s1.battles >= s0.battles + 1, 'guest battle counted'); assert.ok(s1.guests >= s0.guests + 2);
 console.log('ranked ok', res.result.players.map(p => `${p.handle}:${p.final}`).join(' vs '));
 
@@ -60,8 +64,9 @@ const j = await call('challenge/join', b.token, { code });
 assert.equal(j.match.kind, 'friend');
 const fa = (await call('sync', a.token, {})).match; assert.equal(fa.id, j.match.id);
 await call('match/ready', a.token, { matchId: fa.id }); await call('match/ready', b.token, { matchId: fa.id });
-await call('match/submit', a.token, { matchId: fa.id, frames: synthWalk({ good: false }) });
-await call('match/submit', b.token, { matchId: fa.id, frames: synthWalk({ good: true }) });
+assert.ok(MOVE_IDS.includes(fa.move));
+await call('match/submit', a.token, { matchId: fa.id, frames: synthMove(fa.move, { good: false }) });
+await call('match/submit', b.token, { matchId: fa.id, frames: synthMove(fa.move, { good: true }) });
 const fr = (await call('sync', b.token, {})).match;
 assert.equal(fr.result.winnerId, b.user.id); assert.equal(fr.result.casual, true);
 assert.equal(fr.result.me.elo, 1000, 'friend match leaves rating unchanged');
@@ -74,7 +79,12 @@ assert.equal(me.matches.length, 2);
 assert.ok((await call('ice', a.token)).iceServers.length);
 await assert.rejects(call('admin/ghosts', a.token), /Admins only/);
 console.log('report/me/ice/admin-guard ok');
-assert.ok((await call('leaderboard')).users.every(u => u.id !== a.user.id), 'guests stay off the ladder');
+const lb = await call('leaderboard');
+assert.ok(lb.users.every(u => u.id !== a.user.id), 'guests stay off the ladder');
+assert.ok(Array.isArray(lb.logbook) && typeof lb.moves === 'object', 'ladder has log book + movement boards');
+assert.ok(lb.logbook.every(u => u.id !== a.user.id && u.id !== b.user.id), 'guests get no log book');
+assert.equal(me.logbook, null, 'guests get no log book');
+await assert.rejects(call(`player/${a.user.id}`), /404/, 'guests have no public page');
 await call('auth/logout', b.token, {});
 await assert.rejects(call('me', b.token), /401/);
 console.log('ladder/logout ok');

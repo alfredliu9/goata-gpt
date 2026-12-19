@@ -1,6 +1,6 @@
 # GOATA GPT
 
-Ranked 1v1 **GOATA-offs**: get matched with a stranger, both walk away from the camera and back (16 s), and the more textbook GOATA walk takes the ELO. Judged by **GOATA GPT**: fixed, rule-based pose scoring. No paid AI, no API keys.
+Ranked 1v1 **GOATA-offs**: get matched with a stranger, get the same random GOATA movement (walk, jumping jacks, vertical jumps, squats, single-leg balance, high-knee march, calf raises or reverse lunges), take turns doing it, and the more textbook GOATA takes the ELO. Accounts keep a **log book** of their best score in every movement, with its own ladder. Judged by **GOATA GPT**: fixed, rule-based pose scoring. No paid AI, no API keys.
 
 ## Where it runs
 
@@ -34,7 +34,8 @@ Raw camera video never leaves the device: only landmark numbers go to the server
 
 **Match types**
 - **Ranked**: random opponent. Rated.
-- **Ghost battle**: if nobody else queues within 15 s, you battle a pre-recorded walk. Only your rating moves. Ghost videos are uploaded by the admin on `#/admin`; each is scored once on upload and gets a rating from its score.
+- **Movements**: the catalog and every scoring rule live in `shared/moves.js` (the walk's rules are in `shared/analysis.js`). `npm test` checks that good synthetic clips score high, sloppy ones low, and standing still is rejected, for every movement.
+- **Ghost battle**: if nobody else queues within 15 s, you battle a pre-recorded clip of one movement. Only your rating moves. Ghost videos are uploaded by the admin on `#/admin` (pick which movement the video shows); each is scored once on upload and gets a rating from its score.
 - **Friend 1v1**: "Challenge a friend" gives a 6-character code and link. Unrated, so friends can't farm rating.
 
 **12 rules, weighted by what GOATA raters actually mark** (`shared/analysis.js` → `PILLARS`; researched from TikTok GOATA rating videos, Dec 2026): Ankle Bone High 20, Feet Straight/slightly in 18, Knee Over Pinky Toe 16, Heel Turns Away (no heel flick) 14, Column Shift 10, Feet Close 8, Spine Stacked 8, and four tie-breakers (pelvis, hip drive, arms, stride) at 6 combined. Thresholds are still estimates until checked against rated clips. "Heel hovers" and "feet land under you" can't be seen reliably from a front/back phone view, so they aren't scored.
