@@ -306,7 +306,6 @@ async function arena(root) {
     </div>
     <div class="bar" style="margin-top:18px"><i id="prog"></i></div>
     <div class="statusline"><span class="chip" id="msg">BOOTING CAMERA</span><span class="chip" id="fm"></span></div>
-    <p class="dim" style="font-size:13px;margin-top:10px">Nobody online? After 15 seconds you battle a ghost: a recorded GOATA walk. Only your rating changes. Your own camera is never recorded.</p>
     <div class="results" id="results"></div></div>`;
   const msg = t => ($('#msg').textContent = t.toUpperCase());
   const btn = $('#find'), skip = $('#skip'), ov = $('#ov'), prog = $('#prog'), chal = $('#chal'), chalBox = $('#chalBox');
