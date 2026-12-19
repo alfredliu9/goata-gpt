@@ -241,9 +241,13 @@ const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { width: {
 const camError = e => `<div><div class="pix" style="color:var(--red)">CAMERA BLOCKED</div><p class="dim" style="margin:8px 0 0">Allow camera access, then reload. (${esc(e.name || e.message)})</p></div>`;
 const phaseFor = p => (p < 0.45 ? ['Walk away', 'full body in frame'] : p < 0.58 ? ['Turn', 'easy'] : ['Walk back', 'toward camera']);
 
-async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000 }, judge) {
+async function guidedRecord(tracker, ov, bar, { countdownMs = 3000, recordMs = 16000, label = 'STEP BACK' }, judge) {
   judge?.watch();
-  for (let s = Math.ceil(countdownMs / 1000); s > 0; s--) { ov.innerHTML = `<div><b>${s}</b><small>STEP BACK</small></div>`; await sleep(1000); }
+  const until = performance.now() + countdownMs; // count down to the exact start the server gave us
+  for (let left = countdownMs; left > 0; left = until - performance.now()) {
+    ov.innerHTML = `<div><b>${Math.ceil(left / 1000)}</b><small>${label}</small></div>`;
+    await sleep(Math.min(1000, left % 1000 || 1000));
+  }
   tracker.hud.reset();
   judge?.start();
   const t0 = performance.now(); let lastPhase = '';
@@ -300,10 +304,10 @@ async function arena(root) {
       <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="pill neon xl" id="find" disabled>Loading</button><button class="pill" id="chal" disabled>Challenge a friend</button><button class="pill" id="skip" hidden>Skip</button></div></div>
     <form class="code-row" id="codeForm"><label class="dim" for="codeIn">Friend sent you a code?</label><input id="codeIn" maxlength="6" autocomplete="off" placeholder="ABC123" pattern="[A-Za-z0-9]{6}" required><button class="pill sm" type="submit">Join 1v1</button></form>
     <div class="chal-box" id="chalBox" hidden></div>
-    <div class="stage">
+    <div class="stage" id="stage">
       <div class="tile"><span class="label">YOU · ${esc(S.me.handle)}</span><video id="lv" class="mirror" autoplay muted playsinline></video><canvas id="lc"></canvas><div class="overlay" id="ov"></div><div class="empty" id="camMsg" hidden></div></div>
       <div class="vs">VS</div>
-      <div class="tile"><span class="label" id="oppTag">OPPONENT</span><video id="rv" autoplay muted playsinline></video><div class="empty" id="oppEmpty"><div class="pix">WAITING</div></div>
+      <div class="tile opp"><span class="label" id="oppTag">OPPONENT</span><video id="rv" autoplay muted playsinline></video><div class="empty" id="oppEmpty"><div class="pix">WAITING</div></div>
         <div class="tile-tools" id="oppTools" hidden><button class="pill sm" id="hideOpp" type="button">Hide video</button><button class="pill sm" id="repOpp" type="button">Report</button></div></div>
     </div>
     <div class="bar" style="margin-top:18px"><i id="prog"></i></div>
@@ -385,18 +389,52 @@ async function arena(root) {
     else if (m.ice) await pc.addIceCandidate(m.ice).catch(() => {});
   }).catch(() => {})));
 
-  onMatch('match:go', async ({ countdownMs, recordMs }) => {
-    skip.hidden = true; msg('live');
-    if (opp?.ghost) setTimeout(() => { const rv = $('#rv'); if (!rv.getAttribute('src')) return; rv.currentTime = 0; rv.play().catch(() => {}); $('#oppEmpty').hidden = true; }, countdownMs);
-    const data = await guidedRecord(tracker, ov, prog, { countdownMs, recordMs }, judge);
+  // One at a time: the first walker goes, the other watches, then they swap.
+  const stage = $('#stage');
+  const setTurn = who => { stage.dataset.turn = who; if (who === 'opp') stage.querySelector('.tile.opp').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
+  on(() => delete stage.dataset.turn);
+  onMatch('match:go', async ({ matchId: id, countdownMs, recordMs, oppStartsInMs, order, turnGapMs }) => {
+    skip.hidden = true;
+    const t0 = performance.now(), oppStart = t0 + oppStartsInMs, myStart = t0 + countdownMs;
+    const still = () => matchId === id;
+    const name = esc(opp?.handle || 'Opponent');
+    const playGhost = () => { const rv = $('#rv'); if (!opp?.ghost || !rv.getAttribute('src')) return; rv.currentTime = 0; rv.play().catch(() => {}); $('#oppEmpty').hidden = true; };
+    const watch = async (until, line) => { // show the opponent's walk with a timer on your tile
+      setTurn('opp');
+      while (still() && performance.now() < until) {
+        ov.innerHTML = `<div><small>${line}</small><b class="watch-t">${Math.ceil((until - performance.now()) / 1000)}</b></div>`;
+        await sleep(250);
+      }
+      ov.innerHTML = '';
+    };
+    if (order === 2) { // they walk first
+      msg(`${opp?.handle || 'opponent'} walks first · watch`);
+      ov.innerHTML = `<div><small>${name.toUpperCase()} WALKS FIRST</small></div>`;
+      setTimeout(() => still() && playGhost(), Math.max(0, oppStart - performance.now()));
+      await sleep(Math.max(0, oppStart - performance.now()));
+      if (!still()) return;
+      await watch(oppStart + recordMs, `WATCHING ${name.toUpperCase()} · YOUR TURN AFTER`);
+      if (!still()) return;
+    }
+    setTurn('me'); msg('your turn · step back');
+    if (opp?.ghost) $('#rv').pause(); // ghost has had its turn
+    const data = await guidedRecord(tracker, ov, prog, { countdownMs: Math.max(0, myStart - performance.now()), recordMs, label: order === 2 ? 'YOUR TURN · GET IN POSITION' : 'STEP BACK' }, judge);
+    if (!still()) return;
     msg('uploading scan');
-    socket.emit('match:submit', data, ack => msg(ack?.ok ? (ack.preview.score != null ? `form ${ack.preview.score} · awaiting judge` : ack.preview.reason) : 'rejected'));
+    socket.emit('match:submit', data, ack => still() && msg(ack?.ok ? (ack.preview.score != null ? `form ${ack.preview.score} · ${order === 1 ? 'their turn' : 'awaiting judge'}` : ack.preview.reason) : 'rejected'));
+    if (order === 1) { // now they walk
+      ov.innerHTML = `<div><small>NICE · ${name.toUpperCase()} IS UP NEXT</small></div>`;
+      await sleep(Math.max(0, oppStart - performance.now()));
+      if (!still()) return;
+      await watch(oppStart + recordMs, `WATCHING ${name.toUpperCase()}`);
+    }
+    if (still()) { delete stage.dataset.turn; msg('GOATA GPT is judging'); }
   });
   onMatch('opponent:left', () => msg('opponent left · finish to win'));
   onMatch('match:judging', () => msg('GOATA GPT is judging'));
-  onMatch('match:cancelled', ({ reason }) => { matchId = null; closePc(); idle(reason); });
+  onMatch('match:cancelled', ({ reason }) => { matchId = null; delete stage.dataset.turn; ov.innerHTML = ''; closePc(); idle(reason); });
   onMatch('match:result', r => {
-    matchId = null; setMe(r.me);
+    matchId = null; setMe(r.me); delete stage.dataset.turn; ov.innerHTML = '';
     const meRow = r.players.find(p => p.id === r.you), won = r.winnerId === r.you;
     const head = r.void ? 'No contest' : !r.winnerId ? 'Dead heat' : won ? 'You win' : 'They win';
     const el = $('#results');

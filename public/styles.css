@@ -332,3 +332,15 @@ html, body { overflow-x: clip; }                       /* nothing can push the p
 @keyframes lf-out { to { transform: translateY(-10px); opacity: 0; } }
 @media (max-width: 560px) { .live-score b { font-size: 34px; } .live-score { min-width: 86px; padding: 6px 10px 8px; } .lf b { font-size: 17px; } .lf span { font-size: 12px; } .live-warn { top: 92px; font-size: 13px; padding: 7px 12px; } }
 @media (prefers-reduced-motion: reduce) { .live-warn { animation: none; } }
+
+/* ---------- one at a time: highlight whoever is walking ---------- */
+.stage[data-turn] .tile { transition: opacity .3s, border-color .3s; }
+.stage[data-turn=me] .tile:not(.opp), .stage[data-turn=opp] .tile.opp { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.stage[data-turn=me] .tile.opp, .stage[data-turn=opp] .tile:not(.opp) { opacity: .55; }
+.stage[data-turn=me] .tile:not(.opp) .label::after, .stage[data-turn=opp] .tile.opp .label::after { content: ' · WALKING'; color: var(--amber); }
+.overlay small + b.watch-t { margin-top: 10px; font-size: clamp(44px, 7vw, 90px); }
+@media (max-width: 900px) {
+  .stage[data-turn=opp] .tile.opp { order: -2; }      /* phones: the walker's video goes on top */
+  .stage[data-turn=opp] .vs { order: -1; }
+  .stage[data-turn=opp] .tile:not(.opp) { max-height: 34vh; aspect-ratio: auto; height: 34vh; }
+}

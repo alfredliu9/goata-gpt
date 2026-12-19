@@ -8,7 +8,12 @@ import { eloUpdate, rankFor } from './ranks.js';
 
 const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 const BUCKET = 'ghosts';
-export const TIMING = { countdownMs: 4000, recordMs: 16000, submitGraceMs: 20000, readyTimeoutMs: 45000, ghostAfterMs: 15000 };
+// Players walk one at a time: first walker counts down and walks, then a gap to get in position, then the second walker.
+export const TIMING = { countdownMs: 4000, recordMs: 16000, turnGapMs: 8000, submitGraceMs: 20000, readyTimeoutMs: 45000, ghostAfterMs: 15000 };
+const MATCH_MS = TIMING.countdownMs + TIMING.recordMs + TIMING.turnGapMs + TIMING.recordMs + TIMING.submitGraceMs;
+/** Who walks first: side a (whoever queued first, or the friend who sent the challenge). In ghost battles the ghost goes first. */
+const walksFirst = (m: Match, who: 'a' | 'b' | 'ghost') => (m.kind === 'ghost' ? who === 'ghost' : who === 'a');
+const turnStart = (m: Match, who: 'a' | 'b' | 'ghost') => t(m.go_at) + TIMING.countdownMs + (walksFirst(m, who) ? 0 : TIMING.recordMs + TIMING.turnGapMs);
 const GHOST_MIN_CONFIDENCE = 0.5;
 
 const CORS = {
@@ -209,7 +214,11 @@ async function view(m: Match, pid: string) {
     base.opponent = { id: ou.id, handle: ou.handle, elo: ou.elo, rank: rankFor(ou.elo), ...(ou.is_guest && { guest: true }) };
     base.opponentLeft = m[`${o}_left`];
   }
-  if (m.go_at) base.startsInMs = t(m.go_at) + TIMING.countdownMs - Date.now();
+  base.order = walksFirst(m, s as 'a' | 'b') ? 1 : 2; // 1 = you walk first
+  if (m.go_at) {
+    base.startsInMs = turnStart(m, s as 'a' | 'b') - Date.now();                          // your walk starts
+    base.oppStartsInMs = turnStart(m, m.kind === 'ghost' ? 'ghost' : o as 'a' | 'b') - Date.now(); // their walk starts
+  }
   base.submitted = !!m[`${s}_sub`];
   if (m.state === 'cancelled') base.reason = m.cancel_reason;
   if (m.state === 'done') base.result = { ...m.result, matchId: m.id, you: pid, me: publicUser((await playerById(pid))!) };
@@ -398,7 +407,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     must(await db.from('matches').update({ [`${s}_ready`]: true }).eq('id', m.id));
     const goAt = Date.now();
     must(await db.from('matches').update({ state: 'live', go_at: new Date(goAt).toISOString(),
-      deadline: new Date(goAt + TIMING.countdownMs + TIMING.recordMs + TIMING.submitGraceMs).toISOString() })
+      deadline: new Date(goAt + MATCH_MS).toISOString() })
       .eq('id', m.id).eq('state', 'connecting').eq('a_ready', true).eq('b_ready', true));
     return { ok: true };
   },

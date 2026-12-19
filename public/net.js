@@ -54,7 +54,8 @@ export function connect(token) {
     if (m.opponentLeft && !match.opponentLeft) { match.opponentLeft = true; fire('opponent:left', { matchId: m.id }); }
     if (m.state !== match.state) {
       const prev = match.state; match.state = m.state;
-      if (m.state === 'live' && prev !== 'live') fire('match:go', { matchId: m.id, countdownMs: Math.max(0, m.startsInMs), recordMs: m.timing.recordMs });
+      if (m.state === 'live' && prev !== 'live') fire('match:go', { matchId: m.id, countdownMs: Math.max(0, m.startsInMs), recordMs: m.timing.recordMs,
+        oppStartsInMs: m.oppStartsInMs ?? m.startsInMs, order: m.order ?? 1, turnGapMs: m.timing.turnGapMs ?? 0 });
       if (m.state === 'judging') fire('match:judging', { matchId: m.id });
       if (m.state === 'cancelled') { seen.add(m.id); mode = 'idle'; match = null; fire('match:cancelled', { matchId: m.id, reason: m.reason }); }
       if (m.state === 'done') { seen.add(m.id); mode = 'idle'; match = null; fire('match:result', { ...m.result, matchId: m.id }); }
