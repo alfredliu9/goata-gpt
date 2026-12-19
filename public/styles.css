@@ -293,3 +293,21 @@ details summary { list-style: none; } details summary::-webkit-details-marker { 
 .daily-rows { display: grid; gap: 6px; margin-top: 12px; }
 .drow { display: grid; grid-template-columns: 52px 1fr 40px 70px; gap: 10px; align-items: center; font-size: 14px; }
 .drow .bar i { display: block; height: 100%; }
+
+/* ---------- phones ---------- */
+html, body { overflow-x: clip; }                       /* nothing can push the page sideways (keeps sticky working, unlike hidden) */
+.sticky { height: 100svh; }                            /* visible screen height, not the height with the address bar hidden */
+.rungs { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+@media (max-width: 900px) {
+  .rungs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  nav a { padding: 12px 4px; }                         /* ~44px tap height inside the 44px nav bar */
+  .me-chip { min-height: 40px; display: inline-flex; align-items: center; }
+  input, select, textarea, .ghost-form input, .report select { font-size: 16px; }  /* below 16px iPhone zooms in on focus */
+}
+@media (max-width: 560px) {
+  .rungs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rung:nth-child(4) { border-right: 1px solid var(--line); }
+  .rung:nth-child(2n) { border-right: 0; }
+  .rung { min-height: 120px; }
+  nav { gap: 10px; }
+}
