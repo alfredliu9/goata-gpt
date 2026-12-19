@@ -17,13 +17,22 @@ export function connect(token) {
   const seen = new Set();    // match ids already fully reported (result/cancel)
   let outbox = [], flushT = null;
 
+  // Poll fast only while the WebRTC handshake needs it: every poll is a billed backend call.
+  // Queue entries expire after 12s without a poll and challenges after 15s, so these stay well under that.
+  const nextPollMs = () => {
+    const st = match?.state;
+    if (st === 'connecting' || st === 'new') return 800;
+    if (st === 'judging') return 1200;
+    if (st === 'live') return 2500;
+    return mode === 'challenge' ? 3000 : 2500; // queue
+  };
   const schedule = ms => { clearTimeout(timer); if (!closed && mode !== 'idle') timer = setTimeout(poll, ms); };
   async function poll() {
     if (closed || polling) return;
     polling = true;
     try { handle(await call('sync', token, {})); fire('connect:ok'); }
     catch (e) { if (e.status === 401) { fire('connect_error', new Error('unauthorized')); mode = 'idle'; } }
-    finally { polling = false; schedule(match?.state === 'connecting' ? 800 : 1500); }
+    finally { polling = false; schedule(nextPollMs()); }
   }
 
   function handle(s) {

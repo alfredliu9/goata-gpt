@@ -53,14 +53,34 @@ async function newSession(pid: string) {
   must(await db.from('sessions').insert({ token_hash: await sha256(token), player: pid }));
   return token;
 }
-const setting = async (key: string) => ((must(await db.from('settings').select('value').eq('key', key).maybeSingle()) as any)?.value as string | undefined);
+/** Per-instance memo for hot, slow-changing reads (settings, stats, ladder): keeps a traffic spike off the database. */
+const memo = new Map<string, { at: number; v: Promise<unknown> }>();
+function cached<T>(key: string, ms: number, fn: () => Promise<T>): Promise<T> {
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.at < ms) return hit.v as Promise<T>;
+  const v = fn(); memo.set(key, { at: Date.now(), v });
+  v.catch(() => memo.delete(key));
+  return v;
+}
+const setting = (key: string) => cached(`setting:${key}`, 60_000, async () => ((must(await db.from('settings').select('value').eq('key', key).maybeSingle()) as any)?.value as string | undefined));
 const emailReady = async () => !!((await setting('resend_api_key')) && (await setting('mail_from')));
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,24}$/i;
-async function rateIp(ip: string, kind: string, perDay: number, gapMs: number) {
+/** Daily cap per network address. Generous on purpose: phones on mobile data and school Wi-Fi share one address. */
+async function rateIp(ip: string, kind: string, perDay: number) {
   const ipHash = await sha256(`goata:${kind}:${ip}`);
-  const recent = must(await db.from('signups').select('created').eq('ip_hash', ipHash).gt('created', ago(24 * 3600_000)).order('created', { ascending: false })) as any[];
-  if (recent.length >= perDay || (recent[0] && Date.now() - t(recent[0].created) < gapMs)) fail(429, 'Slow down and try again in a minute.');
+  const r = await db.from('signups').select('id', { count: 'exact', head: true }).eq('ip_hash', ipHash).gt('created', ago(24 * 3600_000));
+  if (r.error) throw r.error;
+  if ((r.count ?? 0) >= perDay) fail(429, 'Too many new sessions from this network today. Try again later.');
   await db.from('signups').insert({ ip_hash: ipHash });
+}
+
+/** Per-caller burst limit (in memory, per instance). Normal play is about one request a second. */
+const hits = new Map<string, number[]>();
+function throttle(key: string, max: number, windowMs = 10_000) {
+  const now = Date.now(), list = (hits.get(key) || []).filter(x => now - x < windowMs);
+  list.push(now); hits.set(key, list);
+  if (hits.size > 20_000) for (const [k, v] of hits) if (!v.length || now - v[v.length - 1] > windowMs) hits.delete(k);
+  return list.length <= max;
 }
 async function sendCode(email: string, code: string) {
   const key = await setting('resend_api_key'), from = await setting('mail_from');
@@ -199,16 +219,19 @@ async function view(m: Match, pid: string) {
 // ---------- routes ----------
 type Ctx = { req: Request; body: any; parts: string[]; ip: string };
 const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
-  'GET config': async () => ({ timing: TIMING, email: await emailReady(), ghosts: (must(await db.from('ghosts').select('id').eq('active', true)) as any[]).length }),
+  'GET config': async () => ({ timing: TIMING, email: await emailReady(),
+    ghosts: await cached('ghostCount', 30_000, async () => (must(await db.from('ghosts').select('id').eq('active', true)) as any[]).length) }),
   'GET health': async () => ({ ok: true }),
   'GET ice': async ({ req }) => { await me(req); return { iceServers: await iceServers() }; },
 
-  'GET stats': async () => must(await db.rpc('goata_stats', { detail: false })),
+  'GET stats': async () => publicStats(),
+  /** Home-page ticker: live counts + top of the ladder in one cached call. */
+  'GET ticker': async () => cached('ticker', 15_000, async () => ({ stats: await publicStats(), users: (await ladder()).slice(0, 12) })),
   'POST ping': async ({ req }) => { await me(req); return { ok: true }; },
 
   // --- accounts: guests, email codes, sign-out ---
   'POST guest': async ({ ip }) => {
-    await rateIp(ip, 'guest', 30, 2000);
+    await rateIp(ip, 'guest', 300);
     for (let i = 0; i < 5; i++) {
       const r = await db.from('players').insert({ handle: guestHandle(), is_guest: true }).select('*').single();
       if (!r.error) return { token: await newSession(r.data.id), user: publicUser(r.data as Player) };
@@ -222,7 +245,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!(await emailReady())) fail(503, 'Email sign-in is not switched on yet. Play as a guest for now.');
     const recent = must(await db.from('login_codes').select('created').ilike('email', email).gt('created', ago(3600_000)).order('created', { ascending: false })) as any[];
     if (recent.length >= 5 || (recent[0] && Date.now() - t(recent[0].created) < 45_000)) fail(429, 'We just sent a code. Check your inbox (and spam), or wait a minute.');
-    await rateIp(ip, 'email', 40, 3000);
+    await rateIp(ip, 'email', 100);
     const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
     await sendCode(email, code);
     must(await db.from('login_codes').insert({ email, code_hash: await sha256(`${email}:${code}`), expires: ahead(10 * 60_000) }));
@@ -263,7 +286,7 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { ok: true };
   },
   'GET me': async ({ req }) => { const u = (await me(req))!; return { user: publicUser(u), matches: await recentMatches(u.id) }; },
-  'GET leaderboard': async () => ({ users: (must(await db.from('players').select('*').eq('is_guest', false).gt('games', 0).order('elo', { ascending: false }).order('wins', { ascending: false }).limit(100)) as Player[]).map(shown) }),
+  'GET leaderboard': async () => ({ users: await ladder() }),
 
   'POST report': async ({ req, body }) => {
     const u = (await me(req))!, reported = String(body?.userId || '');
@@ -332,8 +355,10 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
         if (mid) m = must(await db.from('matches').select('*').eq('id', mid).single()) as Match;
         else if (Date.now() - t(q.since) >= TIMING.ghostAfterMs) {
           const g = await pickGhost(u);
-          if (g) {
-            await db.from('queue').delete().eq('player', u.id);
+          // Take ourselves out of the queue first; if a real opponent claimed us a moment ago, the delete finds nothing.
+          const left = g ? (must(await db.from('queue').delete().eq('player', u.id).select('player')) as any[]) : [];
+          if (g && !left.length) m = await currentMatch(u.id);
+          else if (g) {
             m = must(await db.from('matches').insert({ kind: 'ghost', a: u.id, ghost: g.id, b_ready: true, ready_by: ahead(TIMING.readyTimeoutMs) }).select('*').single()) as Match;
             await db.from('players').update({ last_ghost: g.id }).eq('id', u.id);
           } else out.queue = { since: t(q.since), ghosts: false };
@@ -446,6 +471,10 @@ async function recentMatches(pid: string) {
   return rows.map(r => ({ ...r, judge: r.kind === 'ghost' ? 'ghost' : r.kind, b: r.b || r.ghost, a_handle: name.get(r.a), b_handle: name.get(r.b || r.ghost) }));
 }
 
+const publicStats = () => cached('stats', 10_000, async () => must(await db.rpc('goata_stats', { detail: false })));
+const ladder = () => cached('ladder', 15_000, async () => (must(await db.from('players').select('*').eq('is_guest', false).gt('games', 0)
+  .order('elo', { ascending: false }).order('wins', { ascending: false }).limit(100)) as Player[]).map(shown));
+
 Deno.serve(async req => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   const url = new URL(req.url);
@@ -456,6 +485,8 @@ Deno.serve(async req => {
   try {
     const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
     const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+    const tok = req.headers.get('x-goata-token');
+    if (tok ? !throttle(`t:${tok}`, 40) : !throttle(`i:${ip}`, 150)) return json({ error: 'Too many requests. Slow down a little.' }, 429);
     return json(await handler({ req, body, parts, ip }));
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);

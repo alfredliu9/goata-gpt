@@ -6,6 +6,7 @@ import { RANKS, rankFor, eloUpdate } from '/shared/ranks.js';
 import { PILLARS, WOATA } from '/shared/analysis.js';
 import { synthPose } from '/shared/synth.js';
 import { connect, call } from './net.js';
+import { shrinkVideo } from './shrink.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -415,7 +416,7 @@ async function admin(root) {
     <p class="dim lede">When nobody else is in the queue for 15 seconds, players battle one of these walks. GOATA GPT scores each video once when you add it, and that score is what they have to beat.</p>
     <form class="glass pcard ghost-form" id="gForm">
       <label>Name players see<input id="gLabel" maxlength="24" value="${esc(S.me.handle)}" required></label>
-      <label>Video (MP4, MOV or WebM, under 50 MB)<input id="gFile" type="file" accept="video/mp4,video/quicktime,video/webm" required></label>
+      <label>Video (MP4, MOV or WebM, straight from your phone)<input id="gFile" type="file" accept="video/mp4,video/quicktime,video/webm" required></label>
       <p class="dim" style="font-size:13px;margin:0">Walk away from the camera and back, 10–20 seconds, head to feet in frame, phone at hip height 3–4 m back.</p>
       <button class="pill neon" type="submit" id="gGo">Add ghost</button><div class="bar"><i id="gProg"></i></div><div class="err" id="gMsg"></div>
     </form>
@@ -434,15 +435,19 @@ async function admin(root) {
     e.preventDefault();
     const file = $('#gFile').files[0], out = $('#gMsg'), go = $('#gGo'), bar = $('#gProg');
     if (!file) return;
-    if (file.size > 50 * 1024 * 1024) { out.textContent = 'That video is over 50 MB. Record at 1080p or trim it.'; return; }
+    if (file.size > 400 * 1024 * 1024) { out.textContent = 'That video is over 400 MB. Trim it to the walk.'; return; }
     go.disabled = true; out.textContent = '';
     try {
       go.textContent = 'Reading your walk';
-      const { frames } = await trackFile(file, { fps: 15, maxS: 20, keyframes: 0, onProgress: p => (bar.style.width = `${Math.round(p * 70)}%`) });
+      const { frames } = await trackFile(file, { fps: 15, maxS: 20, keyframes: 0, onProgress: p => (bar.style.width = `${Math.round(p * 50)}%`) });
+      go.textContent = 'Shrinking video';
+      const small = await shrinkVideo(file, { onProgress: p => (bar.style.width = `${50 + Math.round(p * 30)}%`) });
+      if (small.size > 50 * 1024 * 1024) throw new Error('This browser could not shrink the video and it is over 50 MB. Try Chrome, or trim it.');
       go.textContent = 'Uploading video';
-      const type = file.type || (file.name.toLowerCase().endsWith('.mov') ? 'video/quicktime' : 'video/mp4');
+      const type = small.type || (small.name.toLowerCase().endsWith('.mov') ? 'video/quicktime' : 'video/mp4');
       const up = await api('/api/admin/ghosts/upload', { method: 'POST', body: JSON.stringify({ type }) });
-      const put = await fetch(up.signedUrl, { method: 'PUT', headers: { 'content-type': type }, body: file });
+      // the file name is unique, so browsers and the CDN can keep it for a year
+      const put = await fetch(up.signedUrl, { method: 'PUT', headers: { 'content-type': type, 'cache-control': 'max-age=31536000' }, body: small });
       if (!put.ok) throw new Error(`Upload failed (${put.status}).`);
       bar.style.width = '90%'; go.textContent = 'Scoring';
       const { ghost } = await api('/api/admin/ghosts', { method: 'POST', body: JSON.stringify({ path: up.path, label: $('#gLabel').value, frames }) });
@@ -537,7 +542,7 @@ function guestProfile(root, u) {
 
 async function ticker() {
   try {
-    const [{ users }, st] = await Promise.all([api('/api/leaderboard'), api('/api/stats').catch(() => null)]);
+    const { users, stats: st } = await api('/api/ticker');
     const stats = st ? `<span><b>${st.online}</b>online now</span><span><b>${st.liveGames}</b>live games</span><span><b>${st.battles}</b>battles played</span>` : '';
     if (users.length < 5) { const m = '<span><b>Season 0 is open</b>Win your first GOATA-off and take #1</span>'; $('#ticker').innerHTML = (stats + m).repeat(4); return; }
     const list = users.slice(0, 12);
@@ -550,8 +555,8 @@ async function ticker() {
 (async () => {
   initFx();
   await api('/api/config').then(c => (S.config = c)).catch(() => {});
-  setInterval(() => { if (S.token && document.visibilityState === 'visible') api('/api/ping', { method: 'POST', body: '{}' }).catch(() => {}); }, 60000);
+  setInterval(() => { if (S.token && document.visibilityState === 'visible') api('/api/ping', { method: 'POST', body: '{}' }).catch(() => {}); }, 120000);
   if (S.token) { try { setMe((await api('/api/me')).user); } catch (e) { if (e.status === 401) { localStorage.removeItem('goata.token'); S.token = null; } } }
-  ticker(); setInterval(ticker, 30000);
+  ticker(); setInterval(() => { if (document.visibilityState === 'visible') ticker(); }, 60000);
   route();
 })();
