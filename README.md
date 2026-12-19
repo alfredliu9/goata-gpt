@@ -13,10 +13,10 @@ Ranked 1v1 **GOATA-offs**: get matched with a stranger, both walk away from the 
 ```powershell
 npm run dev      # http://localhost:3000, talks to the live Supabase backend
 npm test         # scoring engine tests + check that the server's rules match shared/
-npm run smoke    # live end-to-end match test against the deployed backend (makes smoke_* accounts)
+npm run smoke    # live end-to-end match test against the deployed backend (makes two guests; they stay out of the ladder)
 ```
 
-The `api` function imports the scoring rules from the live site (`https://goata-gpt.vercel.app/shared/…`) when it is deployed. After changing `shared/analysis.js` or `shared/ranks.js`: push (Vercel redeploys), then redeploy the `api` function.
+After editing `shared/analysis.js` or `shared/ranks.js`, run `npm run sync-shared` and redeploy the `api` function, or the server will judge with the old rules (`npm test` fails until they match).
 
 ## How it works
 

@@ -1,5 +1,6 @@
-// Live end-to-end check against the deployed Supabase function: signup, ranked match, friend 1v1, report.
-// Usage: node scripts/smoke.mjs   (creates throwaway smoke_* accounts; delete them after with the SQL in README)
+// Live end-to-end check against the deployed Supabase function: guests, stats, ranked queue, friend 1v1, report, sign-out.
+// Usage: node scripts/smoke.mjs   (creates two throwaway guests; they add to the battle and guest counts)
+// Guests are unrated, so this checks that ratings stay put. Rated ELO maths is covered by the unit tests.
 import assert from 'node:assert/strict';
 import { synthWalk } from '../test/goata.test.js';
 import { API } from '../public/config.js';
@@ -10,9 +11,16 @@ const call = async (path, token, body, method = body ? 'POST' : 'GET') => {
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const tag = Date.now().toString(36).slice(-5);
-const a = await call('users', null, { handle: `smoke_a_${tag}` }); await sleep(3200);
-const b = await call('users', null, { handle: `smoke_b_${tag}` });
-console.log('signup ok');
+const s0 = await call('stats');
+for (const k of ['online', 'liveGames', 'inQueue', 'battles', 'accounts', 'guests']) assert.equal(typeof s0[k], 'number', `stats.${k}`);
+await assert.rejects(call('users', null, { handle: 'x_' + tag }), /404/); // handle-only signup is gone
+await assert.rejects(call('auth/email/start', null, { email: 'not-an-email' }), /valid email/);
+const a = await call('guest', null, {}); await sleep(2200);
+const b = await call('guest', null, {});
+assert.ok(a.user.isGuest && /^Guest-/.test(a.user.handle));
+assert.equal((await call('me', a.token)).user.isGuest, true);
+await assert.rejects(call('admin/stats', a.token), /Admins only/);
+console.log('guests ok', a.user.handle, b.user.handle);
 
 // ranked: both join, poll until matched
 await call('queue/join', a.token, {}); await call('queue/join', b.token, {});
@@ -22,6 +30,7 @@ assert.ok(ma && mb && ma.id === mb.id && ma.kind === 'ranked', 'players paired')
 assert.notEqual(ma.initiator, mb.initiator);
 await call('match/signal', a.token, { matchId: ma.id, msgs: [{ sdp: { type: 'offer', sdp: 'x' } }] });
 const sb = await call('sync', b.token, {});
+assert.equal(sb.match.opponent.guest, true);
 assert.deepEqual(sb.signals, [{ sdp: { type: 'offer', sdp: 'x' } }], 'signal relayed');
 await call('match/ready', a.token, { matchId: ma.id }); await call('match/ready', b.token, { matchId: ma.id });
 const live = (await call('sync', a.token, {})).match;
@@ -31,7 +40,9 @@ assert.ok(ack.ok && ack.preview.score > 80);
 await call('match/submit', b.token, { matchId: ma.id, frames: synthWalk({ good: false }) });
 const res = (await call('sync', a.token, {})).match;
 assert.equal(res.state, 'done'); assert.equal(res.result.winnerId, a.user.id);
-assert.equal(res.result.players.find(p => p.id === a.user.id).eloAfter, 1020); assert.equal(res.result.me.elo, 1020);
+assert.equal(res.result.players.find(p => p.id === a.user.id).eloAfter, 1000, 'guest ratings unchanged'); assert.equal(res.result.me.elo, 1000);
+assert.match(res.result.summary, /guest/i);
+const s1 = await call('stats'); assert.ok(s1.battles >= s0.battles + 1, 'guest battle counted'); assert.ok(s1.guests >= s0.guests + 2);
 console.log('ranked ok', res.result.players.map(p => `${p.handle}:${p.final}`).join(' vs '));
 
 // friend 1v1 via code
@@ -46,7 +57,7 @@ await call('match/submit', a.token, { matchId: fa.id, frames: synthWalk({ good: 
 await call('match/submit', b.token, { matchId: fa.id, frames: synthWalk({ good: true }) });
 const fr = (await call('sync', b.token, {})).match;
 assert.equal(fr.result.winnerId, b.user.id); assert.equal(fr.result.casual, true);
-assert.equal(fr.result.me.elo, 980, 'friend match leaves rating unchanged');
+assert.equal(fr.result.me.elo, 1000, 'friend match leaves rating unchanged');
 await assert.rejects(call('challenge/join', b.token, { code }), /expired/);
 console.log('friend ok');
 
@@ -56,4 +67,8 @@ assert.equal(me.matches.length, 2);
 assert.ok((await call('ice', a.token)).iceServers.length);
 await assert.rejects(call('admin/ghosts', a.token), /Admins only/);
 console.log('report/me/ice/admin-guard ok');
-console.log(`ALL OK (accounts smoke_a_${tag}, smoke_b_${tag})`);
+assert.ok((await call('leaderboard')).users.every(u => u.id !== a.user.id), 'guests stay off the ladder');
+await call('auth/logout', b.token, {});
+await assert.rejects(call('me', b.token), /401/);
+console.log('ladder/logout ok');
+console.log(`ALL OK (guests ${a.user.handle}, ${b.user.handle})`);

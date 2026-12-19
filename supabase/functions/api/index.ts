@@ -1,11 +1,10 @@
 // GOATA GPT backend: one Supabase Edge Function. Accounts, ladder, matchmaking, friend challenges,
 // ghost battles (pre-recorded walks), WebRTC signalling relay, rule-based judging and ELO. No paid AI.
 // Stateless: clients poll POST /sync; every timeout is applied lazily when someone looks at the match.
-// The scoring rules are imported from the live site's /shared files, bundled when this function is deployed,
-// so the server always judges with exactly the rules the site shows. Deploy Vercel first, then this function.
+// analysis.js / ranks.js are copies of /shared (npm run sync-shared; a test fails if they drift).
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { analyzeGait, coachNotes, finalScore } from 'https://goata-gpt.vercel.app/shared/analysis.js';
-import { eloUpdate, rankFor } from 'https://goata-gpt.vercel.app/shared/ranks.js';
+import { analyzeGait, coachNotes, finalScore } from './analysis.js';
+import { eloUpdate, rankFor } from './ranks.js';
 
 const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 const BUCKET = 'ghosts';
