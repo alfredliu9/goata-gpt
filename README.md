@@ -14,6 +14,7 @@ Ranked 1v1 **GOATA-offs**: get matched with a stranger, both walk away from the 
 npm run dev      # http://localhost:3000, talks to the live Supabase backend
 npm test         # scoring engine tests + check that the server's rules match shared/
 npm run smoke    # live end-to-end match test against the deployed backend (makes two guests; they stay out of the ladder)
+node scripts/load.mjs 100 2 ids.json   # load test: 100 guests play 2 ranked battles each at real phone timing; writes guest ids to delete afterwards
 ```
 
 After editing `shared/analysis.js` or `shared/ranks.js`, run `npm run sync-shared` and redeploy the `api` function, or the server will judge with the old rules (`npm test` fails until they match).
