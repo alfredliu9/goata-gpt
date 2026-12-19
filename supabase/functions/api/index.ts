@@ -366,6 +366,10 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
       } else {
         const c = (must(await db.from('challenges').update({ last_seen: new Date().toISOString() }).eq('host', u.id).select('code')) as any[])[0];
         if (c) out.challenge = { code: c.code };
+        else { // not queued and no challenge: we may have been paired a moment after the first look
+          const again = await currentMatch(u.id);
+          if (again && again.id !== m?.id) m = again;
+        }
       }
     }
     if (m && !out.queue) {

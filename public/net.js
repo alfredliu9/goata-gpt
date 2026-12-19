@@ -74,7 +74,23 @@ export function connect(token) {
     },
     'match:ready': () => match && post('match/ready', { matchId: match.id }).then(() => schedule(0)),
     'match:leave': () => { const id = match?.id; if (id) seen.add(id); mode = 'idle'; match = null; return id && post('match/leave', { matchId: id }); },
-    'match:submit': (data, ack) => match && post('match/submit', { matchId: match.id, frames: data.frames }).then(r => { ack?.(r); schedule(0); }, () => ack?.({ ok: false })),
+    // The walk is the whole match, so retry it if the connection drops or the server is busy.
+    // A retry after a lost response is refused (the first copy already counted), so treat that as sent.
+    'match:submit': async (data, ack) => {
+      if (!match) return;
+      const id = match.id;
+      for (let i = 0, retried = false; i < 4; i++, retried = true) {
+        try {
+          const r = await post('match/submit', { matchId: id, frames: data.frames });
+          ack?.(!r.ok && retried ? { ok: true, preview: { reason: 'walk sent · awaiting judge' } } : r);
+          return schedule(0);
+        } catch (e) {
+          if (e.status && e.status < 500 && e.status !== 429) break;
+          await new Promise(r => setTimeout(r, 1000 * 2 ** i));
+        }
+      }
+      ack?.({ ok: false });
+    },
     rtc: msg => { // batch ICE candidates into one request
       if (!match) return;
       outbox.push(JSON.parse(JSON.stringify(msg)));
