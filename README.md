@@ -1,6 +1,6 @@
 # GOATA GPT
 
-Ranked 1v1 **GOATA-offs**: get matched with a stranger, get the same random GOATA movement (walk, jumping jacks, vertical jumps, squats, single-leg balance, high-knee march, calf raises or reverse lunges), take turns doing it, and the more textbook GOATA takes the ELO. Accounts keep a **log book** of their best score in every movement, with its own ladder. Judged by **GOATA GPT**: fixed, rule-based pose scoring. No paid AI, no API keys.
+Ranked 1v1 **GOATA-offs**: get matched with a stranger, get the same random GOATA movement (walk, jumping jacks, vertical jumps, squats, one-leg balance, high knees, calf raises or reverse lunges), take turns doing it, and the more textbook GOATA takes the ELO. Accounts keep a **log book** of their best score in every movement, with its own ladder. Judged by **GOATA GPT**: fixed, rule-based pose scoring. No paid AI, no API keys.
 
 ## Where it runs
 

@@ -23,7 +23,7 @@ const GOATS = [['Michael Jordan', 'NBA'], ['Usain Bolt', 'Sprint'], ['Serena Wil
 
 // All server calls go to the Supabase `api` function (see net.js / supabase/functions/api).
 const api = (path, opts = {}) => call(path.replace(/^\/api\//, ''), S.token, opts.body ? JSON.parse(opts.body) : undefined, opts.method || (opts.body ? 'POST' : 'GET'));
-function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>${u.isGuest ? 'GUEST' : u.elo}</i>` : 'Sign in'; }
+function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>${u.isGuest ? 'GUEST' : u.elo}</i>` : 'Sign in'; $('#navMe').hidden = !u || !!u.isGuest; }
 function signIn(token, user) { S.token = token; localStorage.setItem('goata.token', token); setMe(user); }
 const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.name)}</span>`;
 
@@ -551,7 +551,7 @@ async function ladder(root) {
     $('#mvChips').hidden = tab !== 'move';
     const n = MOVE_IDS.length;
     $('#boardNote').textContent = tab === 'elo' ? 'Rated GOATA-offs between accounts. Win to climb.'
-      : tab === 'log' ? `Your best score in each of the ${n} movements, added up. Out of ${n * 100}.` : `The best ${MOVES[mv].name.toLowerCase()} scores from any GOATA-off.`;
+      : tab === 'log' ? `Your best score in each of the ${n} movements, added up. Out of ${n * 100}.` : `The best ${MOVES[mv].name.toLowerCase().replace(/goata/, 'GOATA')} scores from any GOATA-off.`;
     $('#board').innerHTML = tab === 'elo' ? board(users, u => u.elo, u => rankBadge(u.rank), 'No matches yet')
       : tab === 'log' ? board(logbook, u => `${Math.round(u.total)} / ${n * 100}`, u => `<span class="pix">${u.moves} OF ${n} MOVES</span>`, 'No log books yet')
       : board(moves[mv] || [], u => Math.round(u.best), u => `<span class="pix">${new Date(u.at).toLocaleDateString()}</span>`, `No ${MOVES[mv].short.toLowerCase()} yet`);

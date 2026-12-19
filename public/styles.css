@@ -373,3 +373,4 @@ a.pod:hover { border-color: var(--signal); }
   #board[data-tab=log] .lrow > :nth-child(3), #board[data-tab=move] .lrow > :nth-child(3) { display: none; }
   .overlay .cd .mv-card span:last-child { font-size: 13px; }
 }
+.lb-cell { display: flex; flex-direction: column; } .lb-cell > .pix { flex: 1; }

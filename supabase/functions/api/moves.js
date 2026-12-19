@@ -100,7 +100,7 @@ export const MOVES = {
     rules: PILLARS,
   },
   jacks: {
-    name: 'Jumping Jacks', short: 'Jacks', recordMs: 12000, min: 4, repWord: 'jacks',
+    name: 'Jumping Jacks', short: 'Jumping jacks', recordMs: 12000, min: 4, repWord: 'jacks',
     how: 'Do 8 or more jumping jacks facing the camera. Hands meet overhead, feet come back under you.',
     setup: 'Face the camera, 3–4 m back, arms by your sides.',
     none: 'No jumping jacks seen. Do at least 4 full jacks: feet out wide, hands overhead, then back together.',
@@ -186,10 +186,10 @@ export const MOVES = {
     },
   },
   balance: {
-    name: 'Single-Leg Balance', short: 'Balance', recordMs: 14000, min: 30, repWord: 'frames on one leg',
+    name: 'One-Leg Balance', short: 'One-leg balance', recordMs: 14000, min: 30, repWord: 'frames on one leg',
     how: 'Stand on your left leg for 6 seconds, then switch to your right. Knee soft and out, hips level, head still.',
     setup: 'Face the camera, 3–4 m back.',
-    none: 'No single-leg stand seen. Lift one foot off the floor and hold it, then switch.',
+    none: 'No one-leg balance seen. Lift one foot off the floor and hold it, then switch.',
     phases: [[0, 'Left leg', 'lift your right foot · hold still'], [0.5, 'Switch', 'right leg · lift your left foot']],
     reps: F => {
       const lift = F.map(f => (f.leg[0].y - f.leg[1].y) / f.leg[0].legLen); // + = right foot higher, standing on the left
@@ -215,11 +215,11 @@ export const MOVES = {
     },
   },
   march: {
-    name: 'High-Knee March', short: 'March', recordMs: 12000, min: 6, repWord: 'knee lifts',
-    how: 'March on the spot facing the camera, driving each knee up to hip height. Tall spine, standing foot straight.',
+    name: 'High Knees', short: 'High knees', recordMs: 12000, min: 6, repWord: 'knee lifts',
+    how: 'March on the spot facing the camera, driving each knee up to hip height, one leg then the other. Tall spine, standing foot straight.',
     setup: 'Face the camera, 3–4 m back.',
-    none: 'No march seen. Lift each knee up toward hip height, at least 6 times.',
-    phases: [[0, 'High-knee march', 'knees to hip height · stand tall']],
+    none: 'No high knees seen. Lift each knee up toward hip height, at least 6 times.',
+    phases: [[0, 'High knees', 'knees to hip height · stand tall']],
     reps: F => ({ list: [0, 1].flatMap(k => adaptive(F.map(f => f.leg[k].thighUp), 30)).sort((a, b) => a.peak - b.peak) }),
     rules: {
       kneeTrack: rule('kneeTrack', 18, { cue: 'Standing knee stays out over the pinky toe as the other leg lifts.' }),
