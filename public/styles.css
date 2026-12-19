@@ -278,3 +278,18 @@ details summary { list-style: none; } details summary::-webkit-details-marker { 
 .ghost-card video { width: 120px; aspect-ratio: 3/4; object-fit: cover; background: #020614; }
 
 [hidden] { display: none !important; }
+
+/* ---------- sign-in, guest, admin stats ---------- */
+.gate input { width: 100%; }
+.gate .code-in { font: 700 28px var(--led); letter-spacing: .3em; text-align: center; }
+.gate .or { display: flex; align-items: center; gap: 12px; color: var(--dim, #8C9AC4); font-size: 13px; }
+.gate .or::before, .gate .or::after { content: ''; flex: 1; height: 1px; background: var(--line-2); }
+.linkish { background: none; border: 0; color: var(--dim, #8C9AC4); font: 500 14px var(--body); text-decoration: underline; cursor: pointer; margin-top: 10px; padding: 0; }
+.acct-line { margin-top: 24px; font-size: 14px; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 24px; }
+.stat { padding: 16px; display: grid; gap: 6px; }
+.stat .led { font-size: 44px; line-height: 1; }
+.daily { padding: 18px; margin-top: 16px; }
+.daily-rows { display: grid; gap: 6px; margin-top: 12px; }
+.drow { display: grid; grid-template-columns: 52px 1fr 40px 70px; gap: 10px; align-items: center; font-size: 14px; }
+.drow .bar i { display: block; height: 100%; }

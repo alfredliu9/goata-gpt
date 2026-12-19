@@ -7,7 +7,6 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
-    "sync-shared": "node scripts/sync-shared.mjs",
     "test": "node --test",
     "smoke": "node scripts/smoke.mjs"
   },

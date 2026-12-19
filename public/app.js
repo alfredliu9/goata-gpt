@@ -20,7 +20,8 @@ const GOATS = [['Michael Jordan', 'NBA'], ['Usain Bolt', 'Sprint'], ['Serena Wil
 
 // All server calls go to the Supabase `api` function (see net.js / supabase/functions/api).
 const api = (path, opts = {}) => call(path.replace(/^\/api\//, ''), S.token, opts.body ? JSON.parse(opts.body) : undefined, opts.method || (opts.body ? 'POST' : 'GET'));
-function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>${u.elo}</i>` : 'Sign in'; }
+function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>${u.isGuest ? 'GUEST' : u.elo}</i>` : 'Sign in'; }
+function signIn(token, user) { S.token = token; localStorage.setItem('goata.token', token); setMe(user); }
 const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.name)}</span>`;
 
 // ---------- router ----------
@@ -170,25 +171,64 @@ async function ranked(root) {
   ['#ra', '#rb', '#gp'].forEach(s => ($(s).oninput = upd)); upd();
 }
 
-function gate(root) {
+function gate(root, { upgrade = false } = {}) {
+  const emailOn = S.config?.email !== false;
   root.innerHTML = `<div class="page gate"><div>
-    <div class="pix c">PLAYER ID</div><h1 class="big split" style="margin-top:16px">Pick a<br><em class="glow">handle.</em></h1>
-    <form id="gateForm"><input id="h" maxlength="20" autocomplete="off" placeholder="tripod_tom" required pattern="[A-Za-z0-9_.\\-]{3,20}" aria-label="Handle">
-      <button class="pill neon xl" type="submit" style="justify-content:center">Enter</button><div class="err" id="gateErr"></div>
-      <details class="dim"><summary class="pix" style="cursor:pointer">have a key?</summary><div style="display:flex;gap:8px;margin-top:10px"><input id="k" placeholder="paste key" aria-label="Account key"><button type="button" class="pill" id="useKey">Go</button></div></details>
+    <div class="pix c">${upgrade ? 'KEEP YOUR RATING' : 'PLAYER ID'}</div><h1 class="big split" style="margin-top:16px">${upgrade ? 'Make your<br><em class="glow">account.</em>' : 'Step into<br><em class="glow">the arena.</em>'}</h1>
+    <form id="gateForm" novalidate>
+      <div id="step1">
+        <label class="dim" for="em">Sign in or sign up with email. We’ll send you a 6-digit code, no password.</label>
+        <input id="em" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com" aria-label="Email" style="margin-top:10px">
+        <button class="pill neon xl" type="submit" id="emGo" style="justify-content:center;margin-top:12px;width:100%">Email me a code</button>
+      </div>
+      <div id="step2" hidden>
+        <label class="dim" for="code">Enter the code we sent to <b id="emShow"></b>. Check spam if it’s not there.</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" aria-label="Code" class="code-in" style="margin-top:10px">
+        <div id="handleWrap" hidden style="margin-top:12px"><label class="dim" for="h">New here. Pick your handle (3–20 letters, numbers, _ . -)</label>
+          <input id="h" maxlength="20" autocomplete="off" placeholder="tripod_tom" aria-label="Handle" style="margin-top:8px"></div>
+        <button class="pill neon xl" type="submit" id="codeGo" style="justify-content:center;margin-top:12px;width:100%">Continue</button>
+        <button class="linkish" type="button" id="back">Use a different email</button>
+      </div>
+      <div class="err" id="gateErr"></div>
+      ${upgrade ? '' : `<div class="or"><span>or</span></div>
+      <button class="pill xl" type="button" id="guest" style="justify-content:center;width:100%">Play as guest</button>
+      <p class="dim" style="font-size:13px;margin:0">Guests can play right away, but nothing is saved: no rating, no ladder spot.</p>
+      <details class="dim"><summary class="pix" style="cursor:pointer">have an account key?</summary><div style="display:flex;gap:8px;margin-top:10px"><input id="k" placeholder="paste key" aria-label="Account key"><button type="button" class="pill" id="useKey">Go</button></div></details>`}
     </form></div></div>`;
   enhance(root);
+  if (!emailOn) { $('#step1').innerHTML = '<p class="dim">Email sign-in opens soon. Play as a guest for now.</p>'; }
   return new Promise(resolve => {
+    const err = t => ($('#gateErr').textContent = t || '');
+    let email = '', step = 1;
+    const busy = (b, on) => { b.disabled = on; };
     $('#gateForm').onsubmit = async e => {
-      e.preventDefault();
-      try { const { token, user } = await api('/api/users', { method: 'POST', body: JSON.stringify({ handle: $('#h').value.trim() }) }); S.token = token; localStorage.setItem('goata.token', token); setMe(user); resolve(); }
-      catch (err) { $('#gateErr').textContent = err.message; }
+      e.preventDefault(); err();
+      if (step === 1) {
+        email = $('#em').value.trim();
+        if (!/^\S+@\S+\.\S+$/.test(email)) return err('Enter a valid email address.');
+        busy($('#emGo'), true);
+        try { await api('/api/auth/email/start', { method: 'POST', body: JSON.stringify({ email }) }); step = 2; $('#step1').hidden = true; $('#step2').hidden = false; $('#emShow').textContent = email; $('#code').focus(); }
+        catch (x) { err(x.message); } finally { busy($('#emGo'), false); }
+        return;
+      }
+      const code = $('#code').value.trim(), handle = $('#h').value.trim();
+      if (!/^\d{6}$/.test(code)) return err('The code is 6 digits.');
+      busy($('#codeGo'), true);
+      try {
+        const r = await api('/api/auth/email/verify', { method: 'POST', body: JSON.stringify({ email, code, handle: $('#handleWrap').hidden ? undefined : handle }) });
+        if (r.needsHandle) { $('#handleWrap').hidden = false; $('#h').focus(); $('#codeGo').textContent = 'Create account'; return; }
+        signIn(r.token, r.user); resolve();
+      } catch (x) { err(x.message); } finally { busy($('#codeGo'), false); }
     };
-    $('#useKey').onclick = async () => {
-      S.token = $('#k').value.trim();
-      try { setMe((await api('/api/me')).user); localStorage.setItem('goata.token', S.token); resolve(); }
-      catch { S.token = null; $('#gateErr').textContent = 'Key not recognised'; }
-    };
+    $('#back').onclick = () => { step = 1; $('#step2').hidden = true; $('#step1').hidden = false; $('#handleWrap').hidden = true; $('#codeGo').textContent = 'Continue'; err(); };
+    if (!upgrade) {
+      $('#guest').onclick = async () => { err(); $('#guest').disabled = true; try { const r = await api('/api/guest', { method: 'POST', body: '{}' }); signIn(r.token, r.user); resolve(); } catch (x) { err(x.message); $('#guest').disabled = false; } };
+      $('#useKey').onclick = async () => {
+        const prev = S.token; S.token = $('#k').value.trim();
+        try { setMe((await api('/api/me')).user); localStorage.setItem('goata.token', S.token); resolve(); }
+        catch { S.token = prev; err('Key not recognised'); }
+      };
+    }
   });
 }
 async function requireMe(root) { if (!S.me) await gate(root); root.innerHTML = ''; }
@@ -222,7 +262,7 @@ function playerCard(p, { win, you, showElo = true } = {}) {
   return `<article class="glass pcard ${win ? 'win' : ''}" data-reveal>${win ? '<span class="crown">MORE TEXTBOOK</span>' : ''}
     <div class="pix ${you ? 'c' : ''}">${esc(p.handle || 'you')}${you ? ' · YOU' : ''}</div>
     <div class="scorebig" data-count="${p.final}">0</div>
-    <div class="pix v">${esc(p.tier || 'NO READ')}${showElo && !p.ghost && p.eloAfter != null ? ` · ${p.eloAfter} <span style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span>` : ''}</div>
+    <div class="pix v">${esc(p.tier || 'NO READ')}${showElo && !p.ghost && p.eloAfter != null && !(p.id === S.me?.id && S.me?.isGuest) ? ` · ${p.eloAfter} <span style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span>` : ''}</div>
     <p style="margin:18px 0 8px;font-size:17px">${esc(p.verdict)}</p>
     ${(p.metrics || []).map(m => { const s = m.score; return `<div class="metric" title="${esc(m.cue)}"><div class="top2"><span>${esc(m.label)}</span><span>${s ?? '--'}</span></div>
       <div class="bar"><i class="${s == null || s < 50 ? 'low' : s < 75 ? 'mid' : ''}" data-w="${s ?? 0}"></i></div></div>`; }).join('')}
@@ -254,7 +294,7 @@ function reportBox(host, who, matchId, after) {
 async function arena(root) {
   await requireMe(root);
   root.innerHTML = `<div class="page">
-    <div class="arena-head"><div><div class="pix c">ARENA · RANKED</div><h1 class="big split" style="margin-top:12px">GOATA-off</h1></div>
+    <div class="arena-head"><div><div class="pix c">ARENA · ${S.me.isGuest ? 'GUEST · UNRATED' : 'RANKED'}</div><h1 class="big split" style="margin-top:12px">GOATA-off</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="pill neon xl" id="find" disabled>Loading</button><button class="pill" id="chal" disabled>Challenge a friend</button><button class="pill" id="skip" hidden>Skip</button></div></div>
     <form class="code-row" id="codeForm"><label class="dim" for="codeIn">Friend sent you a code?</label><input id="codeIn" maxlength="6" autocomplete="off" placeholder="ABC123" pattern="[A-Za-z0-9]{6}" required><button class="pill sm" type="submit">Join 1v1</button></form>
     <div class="chal-box" id="chalBox" hidden></div>
@@ -317,7 +357,7 @@ async function arena(root) {
   onMatch('match:found', async ({ initiator, opponent, ghost, casual }) => {
     chalBox.hidden = true; chal.disabled = true;
     opp = opponent;
-    $('#oppTag').textContent = `${ghost ? 'GHOST · ' : ''}${opponent.handle} · ${opponent.elo}`;
+    $('#oppTag').textContent = `${ghost ? 'GHOST · ' : ''}${opponent.handle}${opponent.guest ? ' · GUEST' : ` · ${opponent.elo}`}`;
     if (ghost) {
       const rv = $('#rv'); rv.muted = true; rv.src = opponent.videoUrl; rv.preload = 'auto'; rv.load();
       $('#oppEmpty').innerHTML = `<div><div class="pix c">GHOST BATTLE</div><div class="led amber" style="font-size:56px;margin-top:8px">${Math.round(opponent.scoreToBeat)}</div><p class="dim" style="margin:6px 0 0">Score to beat · ${esc(opponent.tier || '')}</p></div>`;
@@ -370,7 +410,9 @@ async function arena(root) {
 async function admin(root) {
   await requireMe(root);
   if (!S.me.isAdmin) { root.innerHTML = '<div class="page"><div class="glass pcard err">This page is for the GOATA GPT admin.</div></div>'; return; }
-  root.innerHTML = `<div class="page"><h1 class="big split">Ghost videos</h1>
+  root.innerHTML = `<div class="page"><h1 class="big split">Admin</h1>
+    <div id="stats" class="stat-grid"><div class="pix">LOADING STATS</div></div><div id="daily"></div><div id="reps"></div>
+    <h2 class="big" style="font-size:40px;margin-top:56px">Ghost videos</h2>
     <p class="dim lede">When nobody else is in the queue for 15 seconds, players battle one of these walks. GOATA GPT scores each video once when you add it, and that score is what they have to beat.</p>
     <form class="glass pcard ghost-form" id="gForm">
       <label>Name players see<input id="gLabel" maxlength="24" value="${esc(S.me.handle)}" required></label>
@@ -387,6 +429,8 @@ async function admin(root) {
     $('#gList').querySelectorAll('[data-del]').forEach(b => (b.onclick = async () => { if (!confirm('Remove this ghost? Players will stop getting it.')) return; await api(`/api/admin/ghosts/${b.dataset.del}`, { method: 'DELETE' }); list(); }));
   };
   list().catch(e => ($('#gList').innerHTML = `<p class="err">${esc(e.message)}</p>`));
+  const loadStats = () => adminStats().catch(e => ($('#stats').innerHTML = `<p class="err">${esc(e.message)}</p>`));
+  loadStats(); const st = setInterval(loadStats, 15000); on(() => clearInterval(st));
   $('#gForm').onsubmit = async e => {
     e.preventDefault();
     const file = $('#gFile').files[0], out = $('#gMsg'), go = $('#gGo'), bar = $('#gProg');
@@ -409,6 +453,24 @@ async function admin(root) {
     } catch (err) { out.textContent = err.message; }
     finally { go.disabled = false; go.textContent = 'Add ghost'; setTimeout(() => (bar.style.width = '0'), 1500); }
   };
+}
+
+async function adminStats() {
+  const s = await api('/api/admin/stats');
+  if (!$('#stats')) return;
+  const tile = (n, label, note = '') => `<div class="glass stat"><div class="led amber">${n}</div><div class="pix">${label}</div>${note ? `<div class="dim" style="font-size:13px">${note}</div>` : ''}</div>`;
+  const k = s.battlesByKind || {};
+  $('#stats').innerHTML = [
+    tile(s.online, 'ONLINE NOW', 'active in the last 90 s, guests included'), tile(s.liveGames, 'LIVE GAMES'), tile(s.inQueue, 'IN QUEUE'),
+    tile(s.battles, 'TOTAL BATTLES', `ranked ${k.ranked || 0} · ghost ${k.ghost || 0} · friend ${k.friend || 0} · with guests ${s.battlesWithGuests}`),
+    tile(s.accounts, 'ACCOUNTS', `+${s.accountsToday} today`), tile(s.guests, 'GUEST SESSIONS'),
+    tile(s.activeToday, 'PLAYED TODAY'), tile(s.active7d, 'ACTIVE 7 DAYS'), tile(s.battlesToday, 'BATTLES TODAY'),
+  ].join('');
+  const max = Math.max(1, ...s.daily.map(d => d.battles));
+  $('#daily').innerHTML = `<div class="glass daily"><div class="pix">LAST 14 DAYS · BATTLES (bars) · NEW ACCOUNTS / GUESTS</div><div class="daily-rows">${s.daily.map(d =>
+    `<div class="drow"><span class="pix">${d.day.slice(5)}</span><div class="bar"><i style="width:${(d.battles / max) * 100}%"></i></div><span>${d.battles}</span><span class="dim">+${d.accounts} / +${d.guests}</span></div>`).join('')}</div></div>`;
+  $('#reps').innerHTML = `<div class="glass daily"><div class="pix">REPORTS · ${s.reports7d} IN 7 DAYS</div>${s.recentReports.length ? s.recentReports.map(r =>
+    `<div class="lrow"><span class="pix">${new Date(r.created).toLocaleDateString()}</span><b>${esc(r.reported)}</b><span class="dim">${esc(r.reason || '')}</span><span class="pix">by ${esc(r.reporter)}</span></div>`).join('') : '<p class="dim">No reports.</p>'}</div>`;
 }
 
 async function ladder(root) {
@@ -441,6 +503,7 @@ async function profile(root) {
   await requireMe(root);
   const { user: u, matches } = await api('/api/me');
   setMe(u);
+  if (u.isGuest) return guestProfile(root, u);
   const r = u.rank, span = r.next ? Math.min(100, ((u.elo - r.min) / (r.next.at - r.min)) * 100) : 100;
   root.innerHTML = `<div class="page"><div class="pix c">PLAYER</div><h1 class="big split" style="margin-top:12px">${esc(u.handle)}</h1>
     <div class="pgrid">
@@ -453,18 +516,33 @@ async function profile(root) {
       const isA = m.a === u.id, d = isA ? m.a_delta : m.b_delta, res = !m.winner ? 'DRAW' : m.winner === u.id ? 'WIN' : 'LOSS';
       return `<div class="lrow" data-reveal style="--i:${i}"><span class="pix ${res === 'WIN' ? 'm' : ''}">${res}</span><b>vs ${esc(isA ? m.b_handle : m.a_handle)}${m.judge === 'ghost' ? ' (ghost)' : m.judge === 'friend' ? ' (friend)' : ''}</b><span class="pix">${Math.round(isA ? m.a_score : m.b_score)}–${Math.round(isA ? m.b_score : m.a_score)}</span><span class="pix" style="color:${d >= 0 ? 'var(--amber)' : 'var(--red)'}">${d >= 0 ? '+' : ''}${d}</span></div>`;
     }).join('') : '<div class="lrow"><span></span><span class="pix">NO MATCHES YET</span></div>'}</div>
-    <div style="display:flex;gap:10px;margin-top:24px;flex-wrap:wrap">${u.isAdmin ? '<a class="pill solid" href="#/admin">Manage ghost videos</a>' : ''}<button class="pill" id="copyKey">Copy account key</button><button class="pill" id="out">Sign out</button></div></div>`;
+    <div class="acct-line dim">${u.email ? `Signed in as ${esc(u.email)}` : 'No email on this account yet. Add one so you can sign in on any device.'}</div>
+    <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">${u.isAdmin ? '<a class="pill solid" href="#/admin">Admin</a>' : ''}${u.email ? '' : '<button class="pill solid" id="addEmail">Add email</button>'}<button class="pill" id="out">Sign out</button></div></div>`;
   animateResults(root);
-  $('#copyKey').onclick = async () => { await navigator.clipboard.writeText(S.token); $('#copyKey').textContent = 'Copied'; };
-  $('#out').onclick = () => { if (!confirm('Sign out? You need your account key to get back in.')) return; localStorage.removeItem('goata.token'); S.token = null; setMe(null); location.hash = '#/'; };
+  if ($('#addEmail')) $('#addEmail').onclick = async () => { await gate(root, { upgrade: true }); render(); };
+  $('#out').onclick = () => signOut(u.email ? null : 'This account has no email, so you can only get back in with its key. Sign out anyway?');
+}
+async function signOut(warn) {
+  if (warn && !confirm(warn)) return;
+  await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+  localStorage.removeItem('goata.token'); S.token = null; setMe(null); location.hash = '#/';
+}
+function guestProfile(root, u) {
+  root.innerHTML = `<div class="page"><div class="pix c">GUEST</div><h1 class="big split" style="margin-top:12px">${esc(u.handle)}</h1>
+    <div class="glass pcard" style="max-width:620px;margin-top:20px"><p style="margin-top:0;font-size:18px">You’re playing as a guest. Matches count, but your rating and wins aren’t saved and you’re not on the ladder.</p>
+    <p class="dim">Make an account with your email to start keeping your ELO.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button class="pill neon" id="upg">Make an account</button><button class="pill" id="out">Leave guest mode</button></div></div></div>`;
+  $('#upg').onclick = async () => { await gate(root, { upgrade: true }); render(); };
+  $('#out').onclick = () => signOut();
 }
 
 async function ticker() {
   try {
-    const { users } = await api('/api/leaderboard');
-    if (users.length < 5) { const m = '<span><b>Season 0 is open</b>Win your first GOATA-off and take #1</span>'; $('#ticker').innerHTML = m.repeat(6); return; }
+    const [{ users }, st] = await Promise.all([api('/api/leaderboard'), api('/api/stats').catch(() => null)]);
+    const stats = st ? `<span><b>${st.online}</b>online now</span><span><b>${st.liveGames}</b>live games</span><span><b>${st.battles}</b>battles played</span>` : '';
+    if (users.length < 5) { const m = '<span><b>Season 0 is open</b>Win your first GOATA-off and take #1</span>'; $('#ticker').innerHTML = (stats + m).repeat(4); return; }
     const list = users.slice(0, 12);
-    const html = list.map((u, i) => `<span><b>#${i + 1}</b>@${esc(u.handle)}<i>${u.elo} · ${esc(u.rank.name)}</i></span>`).join('');
+    const html = stats + list.map((u, i) => `<span><b>#${i + 1}</b>@${esc(u.handle)}<i>${u.elo} · ${esc(u.rank.name)}</i></span>`).join('');
     $('#ticker').innerHTML = html + html;
   } catch {}
 }
@@ -472,7 +550,8 @@ async function ticker() {
 // ---------- boot ----------
 (async () => {
   initFx();
-  api('/api/config').then(c => (S.config = c)).catch(() => {});
+  await api('/api/config').then(c => (S.config = c)).catch(() => {});
+  setInterval(() => { if (S.token && document.visibilityState === 'visible') api('/api/ping', { method: 'POST', body: '{}' }).catch(() => {}); }, 60000);
   if (S.token) { try { setMe((await api('/api/me')).user); } catch (e) { if (e.status === 401) { localStorage.removeItem('goata.token'); S.token = null; } } }
   ticker(); setInterval(ticker, 30000);
   route();

@@ -16,7 +16,7 @@ npm test         # scoring engine tests + check that the server's rules match sh
 npm run smoke    # live end-to-end match test against the deployed backend (makes smoke_* accounts)
 ```
 
-After editing `shared/analysis.js` or `shared/ranks.js`, run `npm run sync-shared` and redeploy the `api` function, or the server will judge with the old rules.
+The `api` function imports the scoring rules from the live site (`https://goata-gpt.vercel.app/shared/…`) when it is deployed. After changing `shared/analysis.js` or `shared/ranks.js`: push (Vercel redeploys), then redeploy the `api` function.
 
 ## How it works
 
