@@ -109,6 +109,11 @@ async function home(root) {
     <div class="rungs">${RANKS.map((r, i) => `<div class="rung" style="--c:${r.color}"><div class="bars">${Array.from({ length: i + 1 }, (_, k) => `<i style="height:${18 + k * 7}px"></i>`).join('')}</div><div><b>${r.name}</b><div class="led">${Number.isFinite(r.min) ? r.min : 0}+</div></div></div>`).join('')}</div>
   </section>
 
+  <section class="ladder-strip about">
+    <div class="head"><h2 class="big" data-reveal>What is GOATA GPT?</h2></div>
+    <p class="lede" data-reveal>GOATA GPT scores your GOATA walk and GOATA movements from your phone camera, by fixed rules: feet straight, inside ankle bone high, knees out over the pinky toe, level pelvis, stacked spine. Every GOATA-off pits two players on the same movement, and the more GOATA form beats the more WOATA one. A fan-made project, not affiliated with GOATA Movement.</p>
+  </section>
+
   <section class="final"><div>
     <h2 class="mega" data-reveal>Your move.</h2>
     <div data-reveal style="--i:2;margin-top:44px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>
