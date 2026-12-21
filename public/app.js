@@ -3,13 +3,14 @@ import { BodyHUD, PILLAR_PARTS, fitCanvas } from './hud.js';
 import { initFx, onFrame, progress, enhance, countUp, scrollTop, pixelWipe } from './fx.js';
 import { Jumbotron, readouts } from './jumbotron.js';
 import { RANKS, rankFor, eloUpdate } from '/shared/ranks.js';
-import { PILLARS, WOATA } from '/shared/analysis.js';
+import { PILLARS, WOATA, formTier } from '/shared/analysis.js';
 import { MOVES, MOVE_IDS, moveName } from '/shared/moves.js';
 import { synthPose } from '/shared/synth.js';
 import { connect, call } from './net.js';
-import { API } from './config.js';
+import { API, RANKED_OPEN } from './config.js';
 import { shrinkVideo } from './shrink.js';
 import { LiveJudge } from './live.js';
+import { makeRate } from './rate.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -27,7 +28,7 @@ const api = (path, opts = {}) => call(path.replace(/^\/api\//, ''), S.token, opt
 // Private site metrics for the admin page: no cookies, no third parties. ANON is a random id kept on this device.
 const ANON = (() => { try { let v = localStorage.getItem('goata.anon'); if (!v) { v = [...crypto.getRandomValues(new Uint8Array(14))].map(b => (b % 36).toString(36)).join(''); localStorage.setItem('goata.anon', v); } return v; } catch { return ''; } })();
 function track(kind, data = {}) {
-  if (!ANON) return;
+  if (!ANON || location.hostname === 'localhost') return; // local previews don't count as visitors
   try {
     const body = JSON.stringify({ anon: ANON, kind, data });
     if (!navigator.sendBeacon?.(`${API}/event`, new Blob([body], { type: 'text/plain' }))) fetch(`${API}/event`, { method: 'POST', body, keepalive: true }).catch(() => {});
@@ -44,8 +45,11 @@ function setMe(u) { S.me = u; $('#meChip').innerHTML = u ? `${esc(u.handle)} <i>
 function signIn(token, user) { S.token = token; localStorage.setItem('goata.token', token); setMe(user); }
 const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.name)}</span>`;
 
+/** Ranked is announced but not open yet (config.js). */
+const rankedOpen = () => RANKED_OPEN || !!S.me?.isAdmin;
+
 // ---------- router ----------
-const routes = { '': home, arena, ranked, ladder, guide, me: profile, admin, player: playerPage };
+const routes = { '': home, rate: root => rate(root), arena, ranked, ladder, guide, me: profile, admin, player: playerPage };
 let booted = false, gen = 0;
 async function route() {
   if (booted) return pixelWipe(render);
@@ -90,8 +94,9 @@ async function home(root) {
     <canvas id="jbImg"></canvas><div class="shade"></div><canvas id="jbHud"></canvas>
     <div class="copy">
       <h1 class="mega split">Move like the greats.</h1>
-      <p class="lede" style="margin-top:22px">Match with a stranger, get the same GOATA movement, and let GOATA GPT judge who moves more like the GOATs.</p>
-      <div class="row"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>
+      <p class="lede" style="margin-top:22px">Do ${MOVE_IDS.length} GOATA movements on camera. GOATA GPT scores every rule and gives you one GOATA rating out of 100.</p>
+      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a></div>
+      ${RANKED_OPEN ? '' : '<a class="soon-line" href="#/ranked"><span class="soon-tag">SOON</span>Ranked GOATA battles</a>'}
     </div>
     ${athletes.length ? `<aside class="board"><div class="who" id="bWho"></div><div class="what" id="bWhat"></div><div class="rows" id="bRows"></div><div class="status" id="bStatus"></div><div class="credit" id="bCredit"></div></aside>
     <div class="channels" id="chan">${athletes.map((a, i) => `<button data-i="${i}"><small>CH ${String(i + 1).padStart(2, '0')}</small>${esc(a.name)}<i></i></button>`).join('')}</div>` : ''}
@@ -111,12 +116,12 @@ async function home(root) {
 
   <section class="ladder-strip about">
     <div class="head"><h2 class="big" data-reveal>What is GOATA GPT?</h2></div>
-    <p class="lede" data-reveal>GOATA GPT scores your GOATA walk and GOATA movements from your phone camera, by fixed rules: feet straight, inside ankle bone high, knees out over the pinky toe, level pelvis, stacked spine. Every GOATA-off pits two players on the same movement, and the more GOATA form beats the more WOATA one. A fan-made project, not affiliated with GOATA Movement.</p>
+    <p class="lede" data-reveal>GOATA GPT scores your GOATA walk and GOATA movements from your phone camera, by fixed rules: feet straight, inside ankle bone high, knees out over the pinky toe, level pelvis, stacked spine. Get one rating across all ${MOVE_IDS.length} movements, and see where your form is GOATA and where it’s WOATA. ${RANKED_OPEN ? '' : 'Ranked GOATA battles, player against player, are coming soon. '}A fan-made project, not affiliated with GOATA Movement.</p>
   </section>
 
   <section class="final"><div>
     <h2 class="mega" data-reveal>Your move.</h2>
-    <div data-reveal style="--i:2;margin-top:44px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>
+    <div data-reveal style="--i:2;margin-top:44px"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a></div>
   </div></section>`;
 
   if (athletes.length) {
@@ -158,10 +163,13 @@ async function home(root) {
 }
 
 async function ranked(root) {
-  const me = S.me;
+  const me = S.me, open = rankedOpen(), h = open ? 'h1' : 'h2';
   root.innerHTML = `<div class="page">
-    <h1 class="big split">How your rating moves.</h1>
-    <p class="lede" style="margin-top:20px">Every GOATA-off is rated with ELO, the system chess and esports use. Beat someone rated above you and you climb fast. Lose to someone below you and it stings.</p>
+    ${open ? '' : `<div class="soon-hero"><span class="soon-tag">COMING SOON</span><h1 class="mega split">Ranked GOATA battles.</h1>
+      <p class="lede">Two players, the same movement, one at a time. GOATA GPT judges whose form is more GOATA, and the winner takes ELO.</p>
+      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a><a class="pill xl" href="#/arena">Play a friend, unranked</a></div></div>`}
+    <${h} class="big split">${open ? 'How your rating moves.' : 'How it will work.'}</${h}>
+    <p class="lede" style="margin-top:20px">Every ranked GOATA-off is rated with ELO, the system chess and esports use. Beat someone rated above you and you climb fast. Lose to someone below you and it stings.</p>
     <div class="calc">
       <div>
         <h3 class="mid">Try a matchup</h3>
@@ -185,7 +193,7 @@ async function ranked(root) {
     <p class="dim" style="font-size:13px;margin-top:12px">Result is 1 for a win, 0.5 for a draw and 0 for a loss. Your form score itself never changes your rating directly; only who won.</p>
     <h2 class="mid" style="margin-top:72px">Ranks</h2>
     <div class="glass" style="margin-top:20px">${[...RANKS].reverse().map(r => `<div class="lrow"${me && rankFor(me.elo).name === r.name ? ' style="background:rgba(255,178,30,.07)"' : ''}><span class="led" style="color:var(--steel)">${Number.isFinite(r.min) ? r.min : 0}+</span>${rankBadge({ ...r, color: r.color })}<span></span><span class="dim" style="font-size:12px">${me && rankFor(me.elo).name === r.name ? 'You are here' : ''}</span></div>`).join('')}</div>
-    <div style="margin-top:56px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div></div>`;
+    ${open ? '<div style="margin-top:56px"><a class="cta" href="#/arena"><span class="live" aria-hidden="true"></span>Play ranked</a></div>' : ''}</div>`;
   const upd = () => {
     const ra = +$('#ra').value, rb = +$('#rb').value, g = +$('#gp').value;
     $('#raV').textContent = ra; $('#rbV').textContent = rb; $('#gpV').textContent = g;
@@ -196,10 +204,11 @@ async function ranked(root) {
   ['#ra', '#rb', '#gp'].forEach(s => ($(s).oninput = upd)); upd();
 }
 
-function gate(root, { upgrade = false } = {}) {
+function gate(root, { upgrade = false, save = false } = {}) { // save: from a finished rating, with a way back
+  upgrade ||= save;
   const emailOn = S.config?.email !== false;
   root.innerHTML = `<div class="page gate"><div>
-    <div class="pix c">${upgrade ? 'KEEP YOUR RATING' : 'PLAYER ID'}</div><h1 class="big split" style="margin-top:16px">${upgrade ? 'Make your<br><em class="glow">account.</em>' : 'Step into<br><em class="glow">the arena.</em>'}</h1>
+    <div class="pix c">${save ? 'YOUR GOATA RATING' : upgrade ? 'KEEP YOUR RATING' : 'PLAYER ID'}</div><h1 class="big split" style="margin-top:16px">${save ? 'Save your<br><em class="glow">rating.</em>' : upgrade ? 'Make your<br><em class="glow">account.</em>' : 'Step into<br><em class="glow">the arena.</em>'}</h1>
     <form id="gateForm" novalidate>
       <div id="step1">
         <label class="dim" for="em">Sign in or sign up with email. We’ll send you a 6-digit code, no password.</label>
@@ -215,6 +224,7 @@ function gate(root, { upgrade = false } = {}) {
         <button class="linkish" type="button" id="back">Use a different email</button>
       </div>
       <div class="err" id="gateErr"></div>
+      ${save ? '<button class="linkish" type="button" id="gateBack">Back to my rating</button>' : ''}
       ${upgrade ? '' : `<div class="or"><span>or</span></div>
       <button class="pill xl" type="button" id="guest" style="justify-content:center;width:100%">Play as guest</button>
       <p class="dim" style="font-size:13px;margin:0">Guests can play right away, but nothing is saved: no rating, no ladder spot.</p>
@@ -225,6 +235,7 @@ function gate(root, { upgrade = false } = {}) {
   return new Promise(resolve => {
     const err = t => ($('#gateErr').textContent = t || '');
     let email = '', step = 1;
+    if (save) $('#gateBack').onclick = () => resolve();
     const busy = (b, on) => { b.disabled = on; };
     $('#gateForm').onsubmit = async e => {
       e.preventDefault(); err();
@@ -328,8 +339,9 @@ function reportBox(host, who, matchId, after) {
 async function arena(root) {
   await requireMe(root);
   root.innerHTML = `<div class="page">
-    <div class="arena-head"><div><div class="pix c">ARENA · ${S.me.isGuest ? 'GUEST · UNRATED' : 'RANKED'}</div><h1 class="big split" style="margin-top:12px">GOATA-off</h1></div>
+    <div class="arena-head"><div><div class="pix c">ARENA · ${!rankedOpen() ? 'FRIEND 1V1 · UNRATED' : S.me.isGuest ? 'GUEST · UNRATED' : 'RANKED'}</div><h1 class="big split" style="margin-top:12px">GOATA-off</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="pill neon xl" id="find" disabled>Loading</button><button class="pill" id="chal" disabled>Challenge a friend</button><button class="pill" id="skip" hidden>Skip</button></div></div>
+    ${rankedOpen() ? '' : '<p class="soon-line"><span class="soon-tag">SOON</span>Ranked GOATA battles. For now, play a friend.</p>'}
     <form class="code-row" id="codeForm"><label class="dim" for="codeIn">Friend sent you a code?</label><input id="codeIn" maxlength="6" autocomplete="off" placeholder="ABC123" pattern="[A-Za-z0-9]{6}" required><button class="pill sm" type="submit">Join 1v1</button></form>
     <div class="chal-box" id="chalBox" hidden></div>
     <div class="stage" id="stage">
@@ -345,6 +357,8 @@ async function arena(root) {
   const btn = $('#find'), skip = $('#skip'), ov = $('#ov'), prog = $('#prog'), chal = $('#chal'), chalBox = $('#chalBox');
   const joinCode = (location.hash.match(/[?&]c=([A-Za-z0-9]{6})/) || [])[1];
   let opp = null; // { id?, handle, ghost }
+  const open = rankedOpen();
+  if (!open) { btn.hidden = true; chal.classList.add('neon', 'xl'); }
   let move = 'walk'; // this match's movement
 
   let stream;
@@ -487,6 +501,8 @@ async function arena(root) {
   });
 }
 
+const rate = makeRate({ api, on, track, openCamera, animateResults, gate, S });
+
 // ---------- admin: ghost videos (pre-recorded walks people battle when nobody is online) ----------
 async function admin(root) {
   await requireMe(root);
@@ -506,7 +522,10 @@ async function admin(root) {
       <p class="dim" style="font-size:13px;margin:0" id="gHow"></p>
       <button class="pill neon" type="submit" id="gGo">Add ghost</button><div class="bar"><i id="gProg"></i></div><div class="err" id="gMsg"></div>
     </form>
-    <div class="ghost-list" id="gList"><div class="pix">LOADING</div></div></div>`;
+    <div class="ghost-list" id="gList"><div class="pix">LOADING</div></div>
+    <h2 class="big" style="font-size:40px;margin-top:56px">Donated clips</h2>
+    <p class="dim lede">From people who finished a rating and agreed to let players see their videos. Watch each one before you add it.</p>
+    <div class="ghost-list" id="dList"><div class="pix">LOADING</div></div></div>`;
   const list = async () => {
     const { ghosts } = await api('/api/admin/ghosts');
     $('#gList').innerHTML = ghosts.length ? ghosts.map(g => `<div class="glass ghost-card"><video src="${esc(g.videoUrl)}" muted playsinline preload="metadata" controls controlslist="nodownload noplaybackrate" disablepictureinpicture></video>
@@ -515,6 +534,18 @@ async function admin(root) {
     $('#gList').querySelectorAll('[data-del]').forEach(b => (b.onclick = async () => { if (!confirm('Remove this ghost? Players will stop getting it.')) return; await api(`/api/admin/ghosts/${b.dataset.del}`, { method: 'DELETE' }); list(); }));
   };
   list().catch(e => ($('#gList').innerHTML = `<p class="err">${esc(e.message)}</p>`));
+  const donated = async () => {
+    const { clips } = await api('/api/admin/clips');
+    $('#dList').innerHTML = clips.length ? clips.map(c => `<div class="glass ghost-card"><video src="${esc(c.videoUrl)}" muted playsinline preload="metadata" controls></video>
+      <div><b>${esc(c.label)}</b><div class="pix c">${esc(moveName(c.move))}</div><div class="led amber" style="font-size:40px">${Math.round(c.final)}</div><div class="pix">${esc(c.tier || '')}</div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="pill sm neon" data-add="${c.id}" type="button">Add as ghost</button><button class="pill sm" data-no="${c.id}" type="button">Delete</button></div><div class="err"></div></div></div>`).join('') : '<p class="dim">None waiting.</p>';
+    $('#dList').querySelectorAll('[data-add],[data-no]').forEach(b => (b.onclick = async () => {
+      const add = b.dataset.add; b.disabled = true;
+      try { await api(`/api/admin/clips/${add || b.dataset.no}`, add ? { method: 'POST', body: '{}' } : { method: 'DELETE' }); donated(); if (add) list(); }
+      catch (e) { b.disabled = false; b.closest('.ghost-card').querySelector('.err').textContent = e.message; }
+    }));
+  };
+  donated().catch(e => ($('#dList').innerHTML = `<p class="err">${esc(e.message)}</p>`));
   const how = () => { const m = MOVES[$('#gMove').value]; $('#gHow').textContent = `${m.how} ${m.setup} Film about ${m.recordMs / 1000} seconds, head to feet in frame, phone at hip height.`; };
   $('#gMove').onchange = how; how();
   let days = 7;
@@ -563,7 +594,7 @@ async function adminMetrics(days) {
   const bars = (rows, top = Math.max(1, ...rows.map(r => r[1]))) => `<div class="daily-rows">${rows.map(([label, n, note = '']) =>
     `<div class="mrow"><span>${label}</span><div class="bar"><i style="width:${(n / top) * 100}%"></i></div><b>${n}</b><span class="dim">${note}</span></div>`).join('')}</div>`;
   const funnel = [['Visited', f.visitors], ['Allowed the camera', f.cameraOk, pct(f.cameraOk, f.visitors)], ['Pressed play', f.pressedPlay, pct(f.pressedPlay, f.visitors)],
-    ['Got a match', f.matched, pct(f.matched, f.visitors)], ['Finished a match', f.finished, pct(f.finished, f.visitors)]];
+    ['Got a match', f.matched, pct(f.matched, f.visitors)], ['Finished a match or rating', f.finished, pct(f.finished, f.visitors)]];
   const dev = m.devices || {}, devTotal = Object.values(dev).reduce((a, b) => a + b, 0);
   const cams = Object.entries(m.cameraFails || {}).sort((a, b) => b[1] - a[1]);
   const vTotal = m.video.ok + m.video.failed;
@@ -602,19 +633,19 @@ async function adminStats() {
     `<div class="lrow"><span class="pix">${new Date(r.created).toLocaleDateString()}</span><b>${esc(r.reported)}</b><span class="dim">${esc(r.reason || '')}</span><span class="pix">by ${esc(r.reporter)}</span></div>`).join('') : '<p class="dim">No reports.</p>'}</div>`;
 }
 
-const LADDER_TABS = [['elo', 'Rating'], ['log', 'Log book'], ['move', 'By movement']];
+const LADDER_TABS = [['rate', 'GOATA rating'], ['elo', 'Ranked ELO'], ['log', 'Log book'], ['move', 'By movement']];
 async function ladder(root) {
-  const { users, logbook = [], moves = {} } = await api('/api/leaderboard');
-  let tab = 'elo', mv = MOVE_IDS[0];
+  const { users, logbook = [], moves = {}, ratings = [] } = await api('/api/leaderboard');
+  let tab = RANKED_OPEN ? 'elo' : 'rate', mv = MOVE_IDS[0];
   root.innerHTML = `<div class="page"><div class="pix c">SEASON 0</div><h1 class="big split" style="margin-top:12px">Ladder</h1>
     <div class="tabs" role="tablist">${LADDER_TABS.map(([k, l]) => `<button class="pill sm" role="tab" data-tab="${k}" type="button">${l}</button>`).join('')}</div>
     <div class="chips mv-chips" id="mvChips" hidden>${MOVE_IDS.map(id => `<button class="chip" data-mv="${id}" type="button">${esc(MOVES[id].short)}</button>`).join('')}</div>
     <p class="dim" id="boardNote" style="margin:16px 0 0"></p><div id="board" role="tabpanel" aria-live="polite"></div></div>`;
-  const board = (rows, big, small, empty) => {
+  const board = (rows, big, small, empty, go = '#/arena') => {
     const pod = (u, n) => u ? `<a class="glass pod p${n}" href="#/player/${u.id}"><div class="n">${n}</div><div class="mid" style="margin:12px 0 8px;font-size:22px">${esc(u.handle)}</div>${small(u)}<div class="pix c" style="margin-top:10px">${big(u)}</div></a>` : '<div></div>';
     return rows.length ? `<div class="podium">${pod(rows[1], 2)}${pod(rows[0], 1)}${pod(rows[2], 3)}</div>
     <div class="glass" style="overflow:hidden">${rows.slice(3).map((u, i) => `<a class="lrow ${u.id === S.me?.id ? 'you' : ''}" href="#/player/${u.id}"><span class="pix">${i + 4}</span><b>${esc(u.handle)}</b>${small(u)}<span class="pix c">${big(u)}</span></a>`).join('')}</div>`
-    : `<div class="glass pcard" style="text-align:center;margin-top:28px"><div class="led amber" style="font-size:clamp(28px,4vw,44px)">${empty}<span class="cursor"></span></div><p class="dim" style="margin:10px 0 0">The first one takes the top spot.</p><a class="pill neon" style="margin-top:20px" href="#/arena">Be first</a></div>`;
+    : `<div class="glass pcard" style="text-align:center;margin-top:28px"><div class="led amber" style="font-size:clamp(28px,4vw,44px)">${empty}<span class="cursor"></span></div><p class="dim" style="margin:10px 0 0">The first one takes the top spot.</p><a class="pill neon" style="margin-top:20px" href="${go}">Be first</a></div>`;
   };
   const show = () => {
     root.querySelectorAll('[data-tab]').forEach(b => { b.classList.toggle('neon', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); });
@@ -622,9 +653,10 @@ async function ladder(root) {
     $('#board').dataset.tab = tab;
     $('#mvChips').hidden = tab !== 'move';
     const n = MOVE_IDS.length;
-    $('#boardNote').textContent = tab === 'elo' ? 'Rated GOATA-offs between accounts. Win to climb.'
+    $('#boardNote').textContent = tab === 'rate' ? `Each account’s best GOATA rating: all ${n} movements, averaged out of 100.` : tab === 'elo' ? 'Rated GOATA-offs between accounts. Win to climb.'
       : tab === 'log' ? `Your best score in each of the ${n} movements, added up. Out of ${n * 100}.` : `The best ${MOVES[mv].name.toLowerCase().replace(/goata/, 'GOATA')} scores from any GOATA-off.`;
-    $('#board').innerHTML = tab === 'elo' ? board(users, u => u.elo, u => rankBadge(u.rank), 'No matches yet')
+    $('#board').innerHTML = tab === 'rate' ? board(ratings, u => Math.round(u.total), u => `<span class="pix">${esc(formTier(u.total))}</span>`, 'No ratings yet', '#/rate')
+      : tab === 'elo' ? board(users, u => u.elo, u => rankBadge(u.rank), 'No matches yet')
       : tab === 'log' ? board(logbook, u => `${Math.round(u.total)} / ${n * 100}`, u => `<span class="pix">${u.moves} OF ${n} MOVES</span>`, 'No log books yet')
       : board(moves[mv] || [], u => Math.round(u.best), u => `<span class="pix">${new Date(u.at).toLocaleDateString()}</span>`, `No ${MOVES[mv].short.toLowerCase()} yet`);
     enhance($('#board'));
@@ -635,6 +667,15 @@ async function ladder(root) {
 }
 
 /** One account's best score in every movement. */
+/** Best GOATA rating with its movements; your own page also lists earlier ones, so you can see progress. */
+function ratingBlock(list = [], own = false) {
+  const b = list[0];
+  if (!b) return own ? '<div class="glass keep" style="margin-top:32px"><div><h2 class="mid">No GOATA rating yet.</h2><p class="dim">Do all the movements once and it shows up here.</p></div><a class="pill neon" href="#/rate">Get my rating</a></div>' : '';
+  const runs = [...list].sort((x, y) => new Date(y.created) - new Date(x.created));
+  return `<div class="lb-head"><h2 class="mid">GOATA rating</h2><span class="pix c">${Math.round(b.total)} · ${esc(formTier(b.total))}</span></div>
+    <div class="lb-grid">${MOVE_IDS.map(id => `<div class="glass lb-cell"><div class="pix">${esc(MOVES[id].short)}</div><div class="led lb-v">${Math.round(b.moves[id]?.final ?? 0)}</div></div>`).join('')}</div>
+    ${own ? `<div class="chips" style="margin-top:14px">${runs.slice(0, 8).map(r => `<span class="chip">${new Date(r.created).toLocaleDateString()} · ${Math.round(r.total)}</span>`).join('')}<a class="chip on" href="#/rate">${runs.length > 1 ? 'Go again' : 'Beat it'}</a></div>` : ''}`;
+}
 function logbookGrid(lb) {
   const n = MOVE_IDS.length, logged = MOVE_IDS.filter(id => lb?.[id]), total = logged.reduce((a, id) => a + lb[id].best, 0);
   return `<div class="lb-head"><h2 class="mid">Log book</h2><span class="pix c">${Math.round(total)} / ${n * 100} · ${logged.length} OF ${n} MOVES</span></div>
@@ -644,16 +685,16 @@ function logbookGrid(lb) {
 
 async function playerPage(root) {
   const id = location.hash.split(/[/?]/)[2] || '';
-  const { user: u, logbook } = await api(`/api/player/${encodeURIComponent(id)}`);
+  const { user: u, logbook, ratings } = await api(`/api/player/${encodeURIComponent(id)}`);
   root.innerHTML = `<div class="page"><div class="pix c">PLAYER</div><h1 class="big split" style="margin-top:12px">${esc(u.handle)}</h1>
     <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:18px">${rankBadge(u.rank)}<span class="pix c">${u.elo} ELO</span><span class="pix">${u.wins}-${u.losses}-${u.draws}</span></div>
-    ${logbookGrid(logbook)}<div style="margin-top:32px"><a class="pill" href="#/ladder">Back to the ladder</a></div></div>`;
+    ${ratingBlock(ratings)}${logbookGrid(logbook)}<div style="margin-top:32px"><a class="pill" href="#/ladder">Back to the ladder</a></div></div>`;
 }
 
 async function guide(root) {
   root.innerHTML = `<div class="page">
     <h1 class="big split">What GOATA GPT watches.</h1>
-    <p class="lede" style="margin-top:20px">Every GOATA-off is one of ${MOVE_IDS.length} movements, picked at random. You and your opponent do the same one, one at a time.</p>
+    <p class="lede" style="margin-top:20px">Every GOATA-off is one of ${MOVE_IDS.length} movements, picked at random. You and your opponent do the same one, one at a time. Your GOATA rating is the average of all ${MOVE_IDS.length}.</p>
     <div class="pgrid">${MOVE_IDS.map(id => { const m = MOVES[id]; return `<div class="pcell"><span class="num">${m.recordMs / 1000}s</span>
       <div><h3 style="font-size:20px;margin-bottom:8px">${esc(m.name)}</h3><div style="font-size:15px">${esc(m.how)}</div>
       <div class="dim" style="font-size:13px;margin-top:8px">Judged on ${Object.values(m.rules).sort((a, b) => b.weight - a.weight).slice(0, 4).map(r => esc(r.label.toLowerCase())).join(', ')}, and more.</div></div></div>`; }).join('')}</div>
@@ -674,7 +715,7 @@ async function guide(root) {
 
 async function profile(root) {
   await requireMe(root);
-  const { user: u, matches, logbook } = await api('/api/me');
+  const { user: u, matches, logbook, ratings } = await api('/api/me');
   setMe(u);
   if (u.isGuest) return guestProfile(root, u);
   const r = u.rank, span = r.next ? Math.min(100, ((u.elo - r.min) / (r.next.at - r.min)) * 100) : 100;
@@ -685,6 +726,7 @@ async function profile(root) {
       <div class="glass pcell" data-reveal style="--i:1"><span class="pix">RECORD</span><div class="scorebig" style="font-size:64px">${u.wins}-${u.losses}-${u.draws}</div></div>
       <div class="glass pcell" data-reveal style="--i:2"><span class="pix">BEST SCORE</span><div class="scorebig" data-count="${Math.round(u.bestScore)}">0</div></div>
     </div>
+    ${ratingBlock(ratings, true)}
     ${logbookGrid(logbook)}
     <h2 class="mid" style="margin-top:48px">Recent GOATA-offs</h2>
     <div class="glass" style="margin-top:16px;overflow:hidden">${matches.length ? matches.map((m, i) => {
@@ -715,7 +757,7 @@ async function ticker() {
   try {
     const { users, stats: st } = await api('/api/ticker');
     const stats = st ? `<span><b>${st.online}</b>online now</span><span><b>${st.liveGames}</b>live games</span><span><b>${st.battles}</b>battles played</span>` : '';
-    if (users.length < 5) { const m = '<span><b>Season 0 is open</b>Win your first GOATA-off and take #1</span>'; $('#ticker').innerHTML = (stats + m).repeat(4); return; }
+    if (users.length < 5) { const m = RANKED_OPEN ? '<span><b>Season 0 is open</b>Win your first GOATA-off and take #1</span>' : '<span><b>Coming soon</b>Ranked GOATA battles</span><span><b>Open now</b>Get your GOATA rating</span>'; $('#ticker').innerHTML = (stats + m).repeat(4); return; }
     const list = users.slice(0, 12);
     const html = stats + list.map((u, i) => `<span><b>#${i + 1}</b>@${esc(u.handle)}<i>${u.elo} · ${esc(u.rank.name)}</i></span>`).join('');
     $('#ticker').innerHTML = html + html;

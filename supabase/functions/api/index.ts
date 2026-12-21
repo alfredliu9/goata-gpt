@@ -9,6 +9,9 @@ import { eloUpdate, rankFor } from './ranks.js';
 
 const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 const BUCKET = 'ghosts';
+const REMOVED = 'Removed ghost';
+const DONATED = 'donated'; // private bucket: clips people offered as ghosts, waiting for an admin to watch them
+const DONATED_MAX = 100, CLIP_BYTES = 6 * 1024 * 1024; // keeps the free storage plan safe
 // Players go one at a time: the first counts down and does the movement, then a gap to get in position, then the second.
 // recordMs depends on the match's movement (MOVES[move].recordMs); the value here is the walk's.
 export const TIMING = { countdownMs: 5000, recordMs: 16000, turnGapMs: 8000, submitGraceMs: 20000, readyTimeoutMs: 45000, ghostAfterMs: 15000 };
@@ -119,6 +122,47 @@ function keepClip(move: string, a: any, cam: unknown, frames: unknown) {
     }
   })().catch(e => console.error('clip', e));
   (globalThis as any).EdgeRuntime?.waitUntil?.(job);
+}
+const ghostElo = (final: number) => Math.max(600, Math.min(1600, Math.round(1000 + (final - 60) * 8)));
+const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+const batchHash = async (v: unknown) => (typeof v === 'string' && /^[0-9a-f]{48}$/.test(v) ? await sha256(`goata:batch:${v}`) : fail(400, 'Bad request.'));
+/** Is the donated table there? Asked once per server start; the site only offers donating when it is. */
+let clipsOk: boolean | null = null;
+const clipsReady = async () => (clipsOk ||= !(await db.from('donated').select('id').limit(1)).error);
+/** Delete donated clips for good: every copy of the video, and any ghost made from them. The ghost row stays (old matches point to it) but is off, unnamed and has no video.
+ *  Marking the rows first, in one step, is what makes this safe against an approval running at the same moment (see POST admin/clips/:id). */
+async function dropDonated(ids: string[]) {
+  if (!ids.length) return;
+  const rows = must(await db.from('donated').update({ state: 'removing' }).in('id', ids).select('id,path,ghost')) as { id: string; path: string; ghost: string | null }[];
+  if (!rows.length) return;
+  const ghosts = rows.filter(r => r.ghost).map(r => r.ghost!);
+  if (ghosts.length) must(await db.from('ghosts').update({ active: false, label: REMOVED }).in('id', ghosts));
+  for (const bucket of [DONATED, BUCKET]) { const { error } = await db.storage.from(bucket).remove(rows.map(r => r.path)); if (error) throw error; }
+  must(await db.from('donated').delete().in('id', rows.map(r => r.id)));
+}
+const donatedIds = (rows: unknown) => (rows as { id: string }[]).map(r => r.id);
+/** Tidy up: note which videos arrived, drop the ones that never did, finish deletions that were cut short, and delete files nobody owns. */
+let sweptAt = 0;
+async function sweepDonated() {
+  sweptAt = Date.now();
+  const old = Date.now() - 3 * 3600_000; // upload links last 2 hours
+  const sent = must(await db.from('donated').select('id,path,created').eq('state', 'sent').order('created').limit(500)) as any[];
+  if (sent.length) {
+    const urls = must(await db.storage.from(DONATED).createSignedUrls(sent.map(r => r.path), 60)) as any[];
+    const here = (r: any, i: number) => !urls[i]?.error && !!urls[i]?.signedUrl;
+    const arrived = donatedIds(sent.filter(here)), lost = donatedIds(sent.filter((r, i) => !here(r, i) && +new Date(r.created) < old));
+    if (arrived.length) must(await db.from('donated').update({ state: 'waiting' }).in('id', arrived).eq('state', 'sent'));
+    await dropDonated(lost);
+  }
+  await dropDonated(donatedIds(must(await db.from('donated').select('id').eq('state', 'removing').limit(100))));
+  const { data: files, error } = await db.storage.from(DONATED).list('', { limit: 1000 });
+  if (error) throw error;
+  const stale = (files || []).filter(x => x.created_at && +new Date(x.created_at) < old).map(x => x.name);
+  if (stale.length) {
+    const owned = new Set((must(await db.from('donated').select('path').neq('state', 'ghost').limit(1000)) as any[]).map(r => r.path));
+    const orphans = stale.filter(n => !owned.has(n));
+    if (orphans.length) await db.storage.from(DONATED).remove(orphans);
+  }
 }
 const guestHandle = () => `Guest-${[...crypto.getRandomValues(new Uint8Array(4))].map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('')}`;
 const ghostUrl = (path: string) => db.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
@@ -258,7 +302,7 @@ async function view(m: Match, pid: string) {
 // ---------- routes ----------
 type Ctx = { req: Request; body: any; parts: string[]; ip: string };
 const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
-  'GET config': async () => ({ timing: TIMING, email: await emailReady(), moves: MOVE_IDS,
+  'GET config': async () => ({ timing: TIMING, email: await emailReady(), moves: MOVE_IDS, clips: await clipsReady(),
     ghosts: await cached('ghostCount', 30_000, async () => (must(await db.from('ghosts').select('id').eq('active', true)) as any[]).length) }),
   'GET health': async () => ({ ok: true }),
   'GET ice': async ({ req }) => { await me(req); return { iceServers: await iceServers() }; },
@@ -325,15 +369,15 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (tok) await db.from('sessions').delete().eq('token_hash', await sha256(tok));
     return { ok: true };
   },
-  'GET me': async ({ req }) => { const u = (await me(req))!; return { user: publicUser(u), matches: await recentMatches(u.id), logbook: u.is_guest ? null : await logbook(u.id) }; },
-  'GET leaderboard': async () => ({ users: await ladder(), ...(await boards().catch(e => (console.error('boards', e), { logbook: [], moves: {} }))) }),
+  'GET me': async ({ req }) => { const u = (await me(req))!; return { user: publicUser(u), matches: await recentMatches(u.id), logbook: u.is_guest ? null : await logbook(u.id), ratings: u.is_guest ? [] : await ratingsOf(u.id) }; },
+  'GET leaderboard': async () => ({ users: await ladder(), ...(await boards().catch(e => (console.error('boards', e), { logbook: [], moves: {} }))), ratings: await ratingBoard().catch(e => (console.error('ratings', e), [])) }),
   /** Anyone's public log book (accounts only). */
   'GET player/:id': async ({ parts }) => {
     const id = parts[1].toLowerCase();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) fail(404, 'No such player.');
     const u = await playerById(id);
     if (!u || u.is_guest) fail(404, 'No such player.');
-    return { user: shown(u!), logbook: await logbook(id) };
+    return { user: shown(u!), logbook: await logbook(id), ratings: (await ratingsOf(id)).slice(0, 1) };
   },
 
   /** Site metrics from the browser (sent with sendBeacon, so the body may arrive as text/plain). */
@@ -364,6 +408,58 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     must(await db.from('solo').insert({ player: u.id, score: final }));
     if (final > u.best_score) must(await db.from('players').update({ best_score: final }).eq('id', u.id));
     return { judge: 'metrics', summary: null, final, formScore: a.score, confidence: a.confidence, tier: a.tier, metrics: a.metrics, stats: a.stats, ...coachNotes(a) };
+  },
+
+  /** Save a finished GOATA rating to an account. Scored again here from the body points, so a made-up number can't be sent. */
+  'POST rate/save': async ({ req, body }) => {
+    const u = (await me(req))!;
+    if (u.is_guest) fail(403, 'Make an account to save your rating.');
+    if (!isId(body?.run)) fail(400, 'Bad request.');
+    if (!throttle(`rate:${u.id}`, 6)) fail(429, 'Too many saves at once. Try again in a minute.');
+    const moves: Record<string, { final: number; tier: string }> = {};
+    for (const id of MOVE_IDS) {
+      const m = body?.moves?.[id];
+      if (m?.skip === true) { moves[id] = { final: 0, tier: 'Skipped' }; continue; }
+      const a = analyzeMove(id, m?.frames);
+      if (!a.ok) fail(422, `GOATA GPT couldn\u2019t read your ${MOVES[id as keyof typeof MOVES].short.toLowerCase()}. Redo it, then save again.`);
+      moves[id] = { final: finalScore(a.score, null, a.confidence), tier: a.tier };
+    }
+    const total = Math.round((MOVE_IDS.reduce((s: number, id: string) => s + moves[id].final, 0) / MOVE_IDS.length) * 10) / 10;
+    const had = await db.from('ratings').select('id', { count: 'exact', head: true }).eq('player', u.id).neq('run', body.run);
+    if ((had.count ?? 0) >= 200) fail(429, 'That\u2019s the most ratings one account can hold.');
+    must(await db.from('ratings').upsert({ player: u.id, run: body.run, total, moves, updated: new Date().toISOString() }, { onConflict: 'player,run' }));
+    memo.delete('ratings');
+    const place = (await ratingBoard()).findIndex(r => r.id === u.id) + 1;
+    return { total, place: place || null };
+  },
+
+  // --- donated clips: opt-in videos from a finished GOATA rating. No account needed; the random batch key lets the sender delete them. ---
+  'POST rate/clips': async ({ body, ip }) => {
+    if (body?.consent !== true) fail(400, 'Tick the box first.');
+    if (!isMove(body?.move)) fail(400, 'Unknown movement.');
+    const ext = ({ 'video/mp4': 'mp4', 'video/webm': 'webm' } as Record<string, string>)[body?.type];
+    if (!ext) fail(400, 'This video type can\u2019t be used.');
+    if (!(Number(body?.size) > 0 && Number(body.size) <= CLIP_BYTES)) fail(400, 'That clip is too big.');
+    const batch = await batchHash(body?.batch);
+    const a = analyzeMove(body.move, body?.frames);
+    if (!a.ok || a.confidence < GHOST_MIN_CONFIDENCE) fail(422, 'GOATA GPT couldn\u2019t see enough of you in that clip.');
+    if ((a.stats.durationS ?? 0) > MOVES[body.move as keyof typeof MOVES].recordMs / 1000 + 4) fail(422, 'That clip is too long.'); // it plays during one turn
+    await rateIp(ip, 'clip', 60);
+    if (Date.now() - sweptAt > 10 * 60_000) await sweepDonated();
+    await dropDonated(donatedIds(must(await db.from('donated').select('id').eq('batch', batch).eq('move', body.move)))); // sent again: the new one replaces it
+    const n = await db.from('donated').select('id', { count: 'exact', head: true }).neq('state', 'ghost');
+    if (n.error) throw n.error;
+    if ((n.count ?? 0) >= DONATED_MAX) fail(503, 'We have all the clips we can hold right now. Thank you anyway.');
+    const final = finalScore(a.score, null, a.confidence), path = `${crypto.randomUUID()}.${ext}`;
+    must(await db.from('donated').insert({ batch, move: body.move, path, final, label: String(body?.label || '').trim().slice(0, 24) || 'Anonymous',
+      result: { formScore: a.score, confidence: a.confidence, tier: a.tier, metrics: a.metrics, ...coachNotes(a) } }));
+    const { data, error } = await db.storage.from(DONATED).createSignedUploadUrl(path);
+    if (error) throw error;
+    return { signedUrl: data!.signedUrl };
+  },
+  'POST rate/withdraw': async ({ body }) => {
+    await dropDonated(donatedIds(must(await db.from('donated').select('id').eq('batch', await batchHash(body?.batch)))));
+    return { ok: true };
   },
 
   // --- arena ---
@@ -520,11 +616,45 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
     if ((a.stats.durationS ?? 0) > maxS) fail(422, `Trim the video to about ${maxS - 4} seconds of the movement. It plays during one turn.`);
     if (a.confidence < GHOST_MIN_CONFIDENCE) fail(422, 'Too much of your body was out of frame in that video. Film head to feet, 3–4 m back.');
     const final = finalScore(a.score, null, a.confidence);
-    const elo = Math.max(600, Math.min(1600, Math.round(1000 + (final - 60) * 8)));
+    const elo = ghostElo(final);
     const label = String(body?.label || '').trim().slice(0, 24) || 'GOATA ghost';
     const g = must(await db.from('ghosts').insert({ label, video_path: path, elo, final, move: body.move,
       result: { formScore: a.score, confidence: a.confidence, tier: a.tier, metrics: a.metrics, ...coachNotes(a) } }).select('*').single()) as any;
     return { ghost: { id: g.id, label, move: body.move, elo, final, tier: a.tier, videoUrl: ghostUrl(path) } };
+  },
+  'GET admin/clips': async ({ req }) => {
+    await admin(req);
+    await sweepDonated();
+    const rows = must(await db.from('donated').select('id,move,path,final,label,result').eq('state', 'waiting').order('created', { ascending: true }).limit(60)) as any[];
+    if (!rows.length) return { clips: [] };
+    const urls = must(await db.storage.from(DONATED).createSignedUrls(rows.map(r => r.path), 3600)) as any[];
+    return { clips: rows.map((r, i) => ({ id: r.id, move: r.move, final: r.final, label: r.label, tier: r.result?.tier, videoUrl: urls[i]?.signedUrl })).filter(r => r.videoUrl) };
+  },
+  'POST admin/clips/:id': async ({ req, parts }) => {
+    await admin(req);
+    if (!isId(parts[2])) fail(404, 'That clip is gone.');
+    const c = must(await db.from('donated').select('*').eq('id', parts[2]).eq('state', 'waiting').maybeSingle()) as any;
+    if (!c) fail(404, 'That clip is gone.');
+    const { error } = await db.storage.from(DONATED).copy(c.path, c.path, { destinationBucket: BUCKET });
+    if (error && !/exist/i.test(error.message)) throw error; // already copied by an earlier try: carry on
+    const g = must(await db.from('ghosts').insert({ label: c.label, video_path: c.path, elo: ghostElo(c.final), final: c.final, move: c.move, result: c.result, active: false }).select('id').single()) as any;
+    // only one approval can win, and none can win once the sender has asked for removal
+    const mine = must(await db.from('donated').update({ state: 'ghost', ghost: g.id }).eq('id', c.id).eq('state', 'waiting').select('id')) as any[];
+    if (!mine.length) {
+      await db.from('ghosts').delete().eq('id', g.id);
+      const now = must(await db.from('donated').select('state').eq('id', c.id).maybeSingle()) as any;
+      if (now?.state !== 'ghost') await db.storage.from(BUCKET).remove([c.path]); // withdrawn: leave no copy behind
+      fail(409, 'That clip was just changed. Reload the page.');
+    }
+    must(await db.from('ghosts').update({ active: true }).eq('id', g.id).neq('label', REMOVED)); // withdrawn since: stays off
+    await db.storage.from(DONATED).remove([c.path]);
+    return { ok: true };
+  },
+  'DELETE admin/clips/:id': async ({ req, parts }) => {
+    await admin(req);
+    if (!isId(parts[2])) fail(404, 'That clip is gone.');
+    await dropDonated(donatedIds(must(await db.from('donated').select('id').eq('id', parts[2]).neq('state', 'ghost'))));
+    return { ok: true };
   },
   'DELETE admin/ghosts/:id': async ({ req, parts }) => {
     await admin(req);
@@ -549,6 +679,13 @@ async function logbook(pid: string) {
   const rows = must(await db.from('logbook').select('move,best,at,match').eq('player', pid)) as any[];
   return Object.fromEntries(rows.filter(r => isMove(r.move)).map(r => [r.move, { best: Math.round(r.best * 10) / 10, at: r.at, match: r.match }]));
 }
+/** An account's saved ratings, best first. */
+async function ratingsOf(pid: string) {
+  const r = await db.from('ratings').select('total,moves,created').eq('player', pid).order('total', { ascending: false }).limit(20);
+  if (r.error) { console.error('ratings', r.error); return []; }
+  return r.data as { total: number; moves: Record<string, { final: number; tier: string }>; created: string }[];
+}
+const ratingBoard = () => cached('ratings', 15_000, async () => must(await db.rpc('goata_ratings')) as { id: string; handle: string; total: number; at: string }[]);
 const boards = () => cached('boards', 15_000, async () => must(await db.rpc('goata_boards')) as { logbook: any[]; moves: Record<string, any[]> });
 const publicStats = () => cached('stats', 10_000, async () => must(await db.rpc('goata_stats', { detail: false })));
 const ladder = () => cached('ladder', 15_000, async () => (must(await db.from('players').select('*').eq('is_guest', false).gt('games', 0)

@@ -80,6 +80,7 @@ export class LiveJudge {
     this.metrics = a.metrics.filter(m => m.score != null);
     if (this.target == null) this.shown = a.score;
     this.target = a.score;
+    this.onScore?.(a);
     this.tEl.textContent = formTier(a.score).toUpperCase();
     this.el.style.setProperty('--live', a.score >= 80 ? 'var(--amber)' : a.score >= 55 ? 'var(--ice)' : 'var(--red)');
   }
@@ -109,6 +110,7 @@ export class LiveJudge {
   }
 
   pop(points, label, kind) {
+    this.onCall?.(kind);
     const item = document.createElement('div');
     item.className = `lf ${kind}`;
     item.innerHTML = `<b>${esc(points)}</b><span>${esc(label)}</span>`;

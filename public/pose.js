@@ -12,14 +12,15 @@ const nextTs = () => (lastTs = Math.max(lastTs + 1, performance.now()));
 /** The body model. GPU is fast but fails on some phones; CPU is the fallback (also used if GPU keeps erroring mid-match).
  *  Detection limits are low on purpose: dim rooms and cheap cameras give weak detections that are still usable. */
 export function loadPose(only) {
-  return (landmarkers[only || 'auto'] ??= (async () => {
+  const key = only || 'auto';
+  return (landmarkers[key] ??= (async () => {
     const { FilesetResolver, PoseLandmarker } = await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/vision_bundle.mjs`);
     const files = await FilesetResolver.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/wasm`);
     const opts = delegate => ({ baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO', numPoses: 1,
       minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
     if (only !== 'CPU') try { return Object.assign(await PoseLandmarker.createFromOptions(files, opts('GPU')), { delegate: 'GPU' }); } catch {}
     return Object.assign(await PoseLandmarker.createFromOptions(files, opts('CPU')), { delegate: 'CPU' });
-  })());
+  })().catch(e => { delete landmarkers[key]; throw e; })); // a dropped connection must not block the next try
 }
 
 function toFrame(res, t) {
@@ -50,6 +51,7 @@ export class Tracker {
     const loop = () => {
       if (!this.running) return;
       const now = performance.now();
+      if (this.paused) { this.legs = false; this.raf = requestAnimationFrame(loop); return; } // something covers the camera: save the phone's power for that
       if (this.video.readyState >= 2 && now - last >= this.minGap) {
         last = now;
         if (this.canvas.width !== this.video.videoWidth) { this.canvas.width = this.video.videoWidth; this.canvas.height = this.video.videoHeight; }
@@ -68,6 +70,8 @@ export class Tracker {
         const n = res.landmarks?.[0];
         this.last = n || null;
         this.visible = n ? [23, 24, 25, 26, 27, 28].filter(i => (n[i].visibility ?? 0) > 0.4).length / 6 : 0; // legs: the upper body is optional
+        const v = n ? [23, 24, 25, 26, 27, 28, 29, 30, 31, 32].map(i => n[i].visibility ?? 0) : [0];
+        this.legs = Math.min(...v) >= 0.25 && v.reduce((a, b) => a + b, 0) / v.length >= 0.45; // the same bar scoring uses
         if (this.rec) {
           const t = now - this.rec.t0, f = toFrame(res, t);
           if (f) this.rec.frames.push(f); else this.stats.empty++;

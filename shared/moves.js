@@ -103,7 +103,7 @@ export const MOVES = {
   walk: {
     name: 'GOATA Walk', short: 'Walk', recordMs: 16000, min: 3, repWord: 'steps',
     how: 'Walk away from the camera, turn, and walk back.',
-    setup: 'Start 1 m from the phone, back to the camera.',
+    setup: 'Start where your feet just show in the picture, back to the camera.',
     phases: [[0, 'Walk away', 'hips to feet in frame'], [0.45, 'Turn', 'easy'], [0.58, 'Walk back', 'toward camera']],
     rules: PILLARS,
   },
