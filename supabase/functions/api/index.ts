@@ -105,7 +105,7 @@ async function sendCode(email: string, code: string) {
   if (!r.ok) { console.error('resend', r.status, await r.text()); fail(502, 'Could not send the email. Try again in a minute.'); }
 }
 /** Private site metrics (admin page). No cookies, no third parties; anon is a random id the browser keeps. */
-const EVENT_KINDS = new Set(['visit', 'camera', 'play', 'matched', 'video', 'finished']);
+const EVENT_KINDS = new Set(['visit', 'camera', 'play', 'matched', 'video', 'finished', 'rate']); // rate: one step of a GOATA rating (see public/rate.js)
 async function logEvent(kind: string, anon: string | null, data: Record<string, unknown>) {
   const { error } = await db.from('events').insert({ kind, anon, data });
   if (error) console.error('event', error);
@@ -589,7 +589,9 @@ const routes: Record<string, (c: Ctx) => Promise<unknown>> = {
   'GET admin/metrics': async ({ req }) => {
     await admin(req);
     const days = Number(new URL(req.url).searchParams.get('days')) || 7;
-    return must(await db.rpc('goata_metrics', { days }));
+    const [m, rating] = await Promise.all([db.rpc('goata_metrics', { days }), db.rpc('goata_rate_metrics', { days })]);
+    if (rating.error) console.error('rate metrics', rating.error);
+    return { ...(must(m) as object), rating: rating.data ?? {} };
   },
   'GET admin/ghosts': async ({ req }) => {
     await admin(req);

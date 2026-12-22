@@ -74,6 +74,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
   const soon = () => `<section class="soon-strip"><span class="soon-tag">SOON</span><div><h2 class="mid">Ranked GOATA battles are coming soon.</h2>
     <p class="dim">Same movements, same judge, but against another player for ELO.</p></div><a class="pill" href="#/ranked">How ranked will work</a></section>`;
 
+  const ev = (step, d = {}) => track('rate', { step, ...d });
   return async function rate(root) {
     const store = load(), count = Object.keys(store.moves).length;
     return count === N ? results(root, store) : intro(root, store, count);
@@ -111,7 +112,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
         await sleep(200);
       }
     })();
-    if (q('#fresh')) q('#fresh').onclick = () => { const s = newRun(store); save(s); again(s, 0); };
+    if (q('#fresh')) q('#fresh').onclick = () => { ev('restart'); const s = newRun(store); save(s); again(s, 0); };
     go.onclick = async () => {
       go.disabled = busy = true; q('#riErr').textContent = '';
       const why = await session(root, MOVE_IDS.filter(id => !store.moves[id]), store);
@@ -148,7 +149,10 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     const behind = [...document.body.children].filter(x => !x.inert); behind.forEach(x => (x.inert = true));
     document.body.append(el); document.documentElement.classList.add('rt-open');
     const q = s => el.querySelector(s), over = q('.rt-over'), video = q('video'), pauseB = q('.rt-pause');
-    let state = 'run', wake = null, tracker = null, judge = null, fx = null, stopFig = () => {}, spoiled = false, skipped = false, free; const exit = new Promise(r => (free = r));
+    let state = 'run', wake = null, tracker = null, judge = null, fx = null, stopFig = () => {}, spoiled = false, skipped = false, free, cur = ids[0], gaveUp = false;
+    const quitEv = how => { if (gaveUp) return; gaveUp = true; ev('exit', { move: cur, how, done: Object.keys(store.moves).length }); };
+    const onHide = () => { if (alive()) quitEv('closed'); };
+    window.addEventListener('pagehide', onHide); const exit = new Promise(r => (free = r));
     const say = t => { const s = q('.rt-say'); if (s.textContent !== t) s.textContent = t; };
     const alive = () => state === 'run' || state === 'pause';
     const cutTake = () => { const r = tracker?.rec; if (r) { tracker.rec = null; r.resolve({ frames: [] }); } };
@@ -185,12 +189,14 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
             if (!store.moves[id] || r.final >= store.moves[id].final || !(await points.get(id))) keep(id, r);
             break;
           }
-          if ((r === 'blocked' || ++tries % TRIES === 0) && (await askSkip(id)) === false) { skipped = true; store.moves[id] ||= { final: 0, tier: 'Skipped', metrics: [] }; store.run ||= uuid(); save(store); break; }
+          if ((r === 'blocked' || ++tries % TRIES === 0) && (await askSkip(id)) === false) { ev('skip', { move: id }); skipped = true; store.moves[id] ||= { final: 0, tier: 'Skipped', metrics: [] }; store.run ||= uuid(); save(store); break; }
         }
         if (!alive()) break;
       }
       return state === 'cam' ? { error: 'The camera stopped. Your finished movements are saved, so you can carry on from here.' } : !alive() ? state : skipped ? 'skipped' : 'done';
     } finally {
+      if (state === 'quit' || state === 'gone' || state === 'cam') quitEv(state === 'cam' ? 'camera stopped' : state === 'quit' ? 'exit button' : 'left page');
+      window.removeEventListener('pagehide', onHide);
       stopFig(); judge?.stop(); fx?.stop(); tracker?.stop();
       stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
       document.removeEventListener('visibilitychange', onVis); wake?.release?.().catch(() => {});
@@ -227,7 +233,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     }
 
     async function oneMove(id, first, tries) {
-      const m = MOVES[id], side = q('.rt-rules'), reps = q('.rt-reps');
+      const m = MOVES[id], side = q('.rt-rules'), reps = q('.rt-reps'); cur = id;
       q('.rt-now small').textContent = `MOVE ${MOVE_IDS.indexOf(id) + 1} OF ${N}`; q('.rt-now b').textContent = m.name;
       el.querySelectorAll('[data-seg]').forEach(s => (s.className = s.dataset.seg === id ? 'now' : store.moves[s.dataset.seg] ? 'done' : ''));
       side.innerHTML = Object.entries(m.rules).sort((x, y) => y[1].weight - x[1].weight).slice(0, 6)
@@ -245,13 +251,14 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
         const now = performance.now(), dt = now - last; last = now;
         if (state === 'pause') { lockTxt.textContent = 'Paused'; card.classList.add('ok'); continue; }
         const ok = tracker.legs || (waited > 20_000 && tracker.visible >= 0.5); // a poor camera gets a lower bar after a while
-        waited += dt; if (waited > 60_000 && !ok) { stopFig(); return 'blocked'; }
+        waited += dt; if (waited > 60_000 && !ok) { stopFig(); ev('blocked', { move: id }); return 'blocked'; }
         read -= dt; locked = ok ? Math.min(LOCK_MS, locked + dt) : 0;
         lockBar.style.width = `${(locked / LOCK_MS) * 100}%`; card.classList.toggle('ok', ok);
         lockTxt.textContent = !ok ? 'Show hips to feet' : read > 0 ? `Legs locked, starting in ${Math.ceil(read / 1000)}` : 'Legs locked';
         say(ok ? `${m.name}. Legs locked.` : `${m.name}. Show hips to feet.`);
       }
       stopFig(); if (!alive()) return null;
+      if (!tries) ev('framed', { move: id });
 
       // 2. countdown
       el.dataset.phase = 'set'; judge.watch(); let shown = 0;
@@ -286,11 +293,12 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
       // 4. the same rules as a match, then the show
       const a = analyzeMove(id, data.frames);
       if (!a.ok) {
-        el.dataset.phase = 'fail'; say(`Couldn’t score that one. ${a.reason}`);
+        ev('unread', { move: id, code: a.code }); el.dataset.phase = 'fail'; say(`Couldn’t score that one. ${a.reason}`);
         over.innerHTML = `<div class="rt-msg bad"><b>Couldn’t score that one</b><span>${esc(a.reason)}</span></div>`;
         await hold(5000); over.innerHTML = ''; return null;
       }
       const final = finalScore(a.score, null, a.confidence);
+      ev('scored', { move: id, n: MOVE_IDS.indexOf(id) + 1, score: Math.round(final), tries: tries + 1 });
       el.dataset.phase = 'scan'; over.innerHTML = ''; say(`${m.name}: ${Math.round(final)} out of 100. ${a.tier}.`);
       tracker.paused = true; await analysisShow(el, { move: id, a, final, frames: data.frames, still: alive }); tracker.paused = false;
       // the score counts even if they exit during the show
@@ -335,6 +343,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     scrollTop(); animateResults(root); if (fresh) countUp(q('#rdNum'), Math.round(total), 2200);
     q('#share').onclick = async () => {
       const b = q('#share'); b.disabled = true; q('#rdErr').textContent = '';
+      ev('share');
       try { await saveFile(await shareCard(mv, total, tier), 'goata-rating.png'); } catch { q('#rdErr').textContent = 'Couldn’t make the image. Try again.'; }
       b.disabled = false;
     };
@@ -342,12 +351,13 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     q('#again').onclick = e => {
       const b = e.currentTarget;
       if (!sure) { sure = true; b.textContent = 'Erase this rating?'; setTimeout(() => { sure = false; b.textContent = 'Start over'; }, 4000); return; }
-      const s = newRun(store); save(s); root.innerHTML = ''; scrollTop(); intro(root, s, 0); enhance(root);
+      ev('restart'); const s = newRun(store); save(s); root.innerHTML = ''; scrollTop(); intro(root, s, 0); enhance(root);
     };
-    root.querySelectorAll('[data-clip]').forEach(b => (b.onclick = () => { const c = clips.get(b.dataset.clip); saveFile(c.blob, `goata-${b.dataset.clip}.${c.type === 'video/mp4' ? 'mp4' : 'webm'}`); }));
+    root.querySelectorAll('[data-clip]').forEach(b => (b.onclick = () => { ev('clip', { move: b.dataset.clip }); const c = clips.get(b.dataset.clip); saveFile(c.blob, `goata-${b.dataset.clip}.${c.type === 'video/mp4' ? 'mp4' : 'webm'}`); }));
     root.querySelectorAll('[data-redo]').forEach(b => (b.onclick = async () => {
       b.disabled = true;
-      const id = b.dataset.redo, before = mv[id], why = await session(root, [id], store);
+      const id = b.dataset.redo, before = mv[id]; ev('redo', { move: id });
+      const why = await session(root, [id], store);
       if (why === 'gone') return;
       if (why?.error) { b.disabled = false; q('#rdErr').textContent = why.error; q('#rdErr').scrollIntoView({ block: 'center' }); return; }
       results(root, store, why === 'done', why === 'skipped' ? `GOATA GPT couldn’t read that one, so your ${MOVES[id].short.toLowerCase()} score hasn’t changed.` : why !== 'done' ? '' : mv[id] === before ? `Your earlier ${MOVES[id].short.toLowerCase()} score was better, so it stays.` : `${MOVES[id].short}: ${Math.round(before.final)} to ${Math.round(mv[id].final)}.`);
@@ -363,7 +373,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
       if (S.config?.email === false) return;
       box.innerHTML = `<div class="glass keep"><div><h2 class="mid">Save your rating.</h2><p>Make a free account to get on the GOATA rating leaderboard, track your progress, and get early access to ranked.</p>
         <p class="dim">Saves your scores and body points, never your video. Until then this rating only lives in this browser.</p></div><button class="pill neon xl" type="button">Save my rating</button></div>`;
-      box.querySelector('button').onclick = async () => { scrollTop(); await gate(root, { save: true }); root.innerHTML = ''; results(root, store); enhance(root); };
+      box.querySelector('button').onclick = async () => { ev('save_click'); scrollTop(); await gate(root, { save: true }); root.innerHTML = ''; results(root, store); enhance(root); };
       return;
     }
     if (store.saved && store.saved.by !== S.me.id) return; // already on someone else's account
@@ -377,10 +387,11 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
         for (const id of MOVE_IDS) { if (!store.moves[id].metrics.length) { moves[id] = { skip: true }; continue; } const frames = await points.get(id); if (frames) moves[id] = { frames }; else lost.push(MOVES[id].short.toLowerCase()); }
         if (lost.length) throw new Error(`This browser cleared the data for ${lost.join(', ')}. Redo ${lost.length > 1 ? 'those' : 'that one'} to save your rating.`);
         const r = await api('/api/rate/save', { method: 'POST', body: JSON.stringify({ run: store.run, moves }) });
-        store.saved = { by: S.me.id, place: r.place }; save(store);
+        store.saved = { by: S.me.id, place: r.place }; save(store); ev('saved', { place: r.place ?? 0, total: r.total });
       })();
       await saving; if (store.saved) done(store.saved);
     } catch (x) {
+      ev('save_fail', { why: String(x.message).slice(0, 60) });
       box.innerHTML = `<div class="glass keep"><div><h2 class="mid">Your rating isn’t saved yet.</h2><p class="err" role="alert">${esc(x.message)}</p></div><button class="pill" type="button">Try again</button></div>`;
       box.querySelector('button').onclick = () => keepIt(root, box, store);
     } finally { saving = null; }
@@ -429,7 +440,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
         await post('/api/rate/withdraw', { batch }).then(() => { delete store.batch; save(store); }).catch(() => {});
         go.disabled = ok.disabled = false; go.textContent = 'Send my clips'; err.textContent = why; bar.style.width = '0'; return;
       }
-      store.sent = sent; save(store); donate(box, store);
+      store.sent = sent; save(store); ev('donate', { n: sent }); donate(box, store);
       if (sent < have.length) box.querySelector('.err').textContent = `${sent} of ${have.length} sent. ${why}`;
     };
   }

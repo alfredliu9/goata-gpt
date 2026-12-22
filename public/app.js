@@ -602,7 +602,16 @@ async function adminMetrics(days) {
   const moves = MOVE_IDS.map(id => [id, m.moves?.[id] || { turns: 0, read: 0, avg: null, fails: {} }]);
   const cancels = Object.entries(m.cancels || {}).sort((a, b) => b[1] - a[1]);
   const none = t => `<p class="dim" style="margin:12px 0 0">${t}</p>`;
-  $('#metrics').innerHTML = `<div class="metrics-grid">
+  const rt = m.rating || {}, st = k => rt.steps?.[k] || { people: 0, times: 0, byMove: {} }, by = (k, id) => st(k).byMove?.[id] || 0, rs = rt.started || 0;
+  const rFunnel = [['Started a rating', rs], ...MOVE_IDS.map((id, i) => [`Scored ${i + 1}. ${esc(MOVES[id].short)}`, by('scored', id), pct(by('scored', id), rs)]),
+    ['Finished all 8', rt.finished || 0, pct(rt.finished || 0, rs)], ['Shared the image', st('share').people, pct(st('share').people, rs)],
+    ['Pressed Save my rating', st('save_click').people, pct(st('save_click').people, rs)], ['Saved to an account', st('saved').people, pct(st('saved').people, rs)],
+    ['Sent clips for ghosts', st('donate').people, pct(st('donate').people, rs)]];
+  const exitHow = Object.entries(rt.exitHow || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${esc(k)} ${n}`).join(' · ');
+  const rTable = `<div class="mv-table"><div class="mv-tr head"><span>Movement</span><span>In frame</span><span>Scored</span><span>Avg</span><span>Not read · no legs · took 0 · stopped here</span></div>${MOVE_IDS.map(id =>
+    `<div class="mv-tr"><span>${esc(MOVES[id].short)}</span><span>${by('framed', id)}</span><span>${by('scored', id)}</span><span>${rt.avg?.[id] ?? '–'}</span><span class="dim">${by('unread', id)} · ${by('blocked', id)} · ${by('skip', id)} · ${by('exit', id)}</span></div>`).join('')}</div>`;
+  $('#metrics').innerHTML = `${box('GOATA RATING · HOW FAR PEOPLE GET (people, not tries)', bars(rFunnel) + rTable + none(rs ? `Why they stopped: ${exitHow || 'nobody stopped early'}. ${st('redo').times} redo${st('redo').times === 1 ? '' : 's'}, ${st('restart').times} start over.` : 'No ratings started yet.'))}
+  <div class="metrics-grid">
     ${box('FROM VISIT TO MATCH', bars(funnel) + none(`${f.signups} new account${f.signups === 1 ? '' : 's'} (${m.signupsFromGuests} played as a guest first) · ${m.returning} returning visitor${m.returning === 1 ? '' : 's'}`))}
     ${box('WHERE VISITORS COME FROM', m.sources.length ? bars(m.sources.map(x => [esc(x.source), x.visitors])) : none('No visits yet.'))}
     ${box('DEVICES', devTotal ? bars(Object.entries(dev).map(([k, n]) => [esc(k), n, pct(n, devTotal)])) : none('No visits yet.'))}
