@@ -516,3 +516,31 @@ button.cta { border: 0; } .cta:disabled { opacity: .5; cursor: default; }
 }
 .keep { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 26px; margin-top: 44px; border-color: var(--amber); } .keep p { margin: 8px 0 0; max-width: 62ch; } .keep .pill { flex: none; } .keep-b { display: flex; gap: 10px; flex-wrap: wrap; }
 @media (max-width: 700px) { .keep { flex-direction: column; align-items: flex-start; padding: 20px; } }
+
+/* ---------- GOATA Training Grounds ---------- */
+.tg-hero { display: grid; gap: 0; }
+.tg-stats { display: flex; align-items: center; gap: 36px; margin-top: 36px; flex-wrap: wrap; }
+.tg-stats > div { display: flex; flex-direction: column; } .tg-stats b { font-size: 44px; line-height: 1; color: var(--amber); } .tg-stats span { font-size: 13px; color: var(--steel); margin-top: 6px; }
+.tg-plan { margin-top: 56px; padding: 26px; border-color: var(--amber); }
+.tg-plan h2 { margin-top: 24px; } .tg-plan > p { margin: 10px 0 0; max-width: 62ch; }
+.tg-steps { list-style: none; margin: 20px 0 0; padding: 0; counter-reset: s; border-top: 1px solid var(--line); }
+.tg-steps li { counter-increment: s; display: flex; align-items: baseline; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.tg-steps li::before { content: counter(s); font: 800 18px var(--led); color: var(--steel); min-width: 2ch; }
+.tg-steps li a { font-weight: 600; flex: 1; } .tg-steps li a:hover { color: var(--amber); }
+.tg-steps li span { font-size: 14px; color: var(--steel); text-align: right; }
+.tg-steps li.on::before { content: '✓'; color: var(--amber); } .tg-steps li.on a { color: var(--steel); text-decoration: line-through; text-decoration-color: var(--line-2); }
+.tg-note { font-size: 14px; margin: 16px 0 0; max-width: 70ch; }
+.tg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin-top: 24px; }
+.tg-card { display: flex; flex-direction: column; padding: 22px; scroll-margin: 140px; transition: border-color .2s; }
+.tg-card.on { border-color: var(--amber); }
+.tg-card.flash { animation: tgFlash 1.2s steps(6); }
+@keyframes tgFlash { 0%, 50% { border-color: var(--amber); background: rgba(255,178,30,.08); } 100% { background: transparent; } }
+.tg-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.tg-law { font-size: 12px; color: var(--steel); } .tg-dose { font-size: 15px; color: var(--amber); text-align: right; }
+.tg-card h3 { font-size: 22px; margin-top: 14px; }
+.tg-card ol { margin: 14px 0 0; padding-left: 20px; font-size: 15px; color: #B9C4E6; } .tg-card li { margin: 4px 0; }
+.tg-cue { margin: 14px 0 0; padding-left: 12px; border-left: 3px solid var(--amber); font-size: 15px; }
+.tg-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: auto; padding-top: 18px; font-size: 13px; }
+.tg-foot .pill { white-space: nowrap; }
+@media (max-width: 700px) { .tg-plan { padding: 18px; } .tg-stats { gap: 24px; } .tg-stats .pill { width: 100%; justify-content: center; } .tg-grid { grid-template-columns: 1fr; } .tg-foot { flex-direction: column; align-items: stretch; } .tg-foot .pill { justify-content: center; } }
+@media (prefers-reduced-motion: reduce) { .tg-card.flash { animation: none; border-color: var(--amber); } }

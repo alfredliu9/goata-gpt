@@ -326,7 +326,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
         <div class="pix">${esc(r.tier)}</div>
         ${r.metrics.filter(x => x.weight > 1).map(x => `<div class="metric"><div class="top2"><span>${esc(x.label)}</span><span>${x.score ?? '--'}</span></div><div class="bar"><i class="${x.score == null || x.score < 50 ? 'low' : x.score < 75 ? 'mid' : ''}" data-w="${x.score ?? 0}"></i></div></div>`).join('')}
         <p class="dim rd-fix">${low ? esc(low.cue) : r.metrics.length ? 'Nothing to fix here.' : 'No score. Redo it to raise your rating.'}</p>
-        <div class="rd-b"><button class="pill sm" data-redo="${id}" type="button">Redo</button>${clips.has(id) ? `<button class="pill sm" data-clip="${id}" type="button">Save clip</button>` : ''}</div></article>`;
+        <div class="rd-b"><button class="pill sm" data-redo="${id}" type="button">Redo</button>${low ? `<a class="pill sm" href="#/train?fix=${esc(low.key)}">Train it</a>` : ''}${clips.has(id) ? `<button class="pill sm" data-clip="${id}" type="button">Save clip</button>` : ''}</div></article>`;
     };
     root.innerHTML = `<div class="page rate-done">
       <div class="rd-hero"><h1 class="mid">Your GOATA rating</h1><div class="rd-num" id="rdNum" style="color:${scoreColor(total)}">${fresh ? 0 : Math.round(total)}</div><div class="rd-tier">${esc(tier)}</div>

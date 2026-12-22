@@ -11,6 +11,7 @@ import { API, RANKED_OPEN } from './config.js';
 import { shrinkVideo } from './shrink.js';
 import { LiveJudge } from './live.js';
 import { makeRate } from './rate.js';
+import { train } from './train.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -49,7 +50,7 @@ const rankBadge = r => `<span class="rank-badge" style="--c:${r.color}">${esc(r.
 const rankedOpen = () => RANKED_OPEN || !!S.me?.isAdmin;
 
 // ---------- router ----------
-const routes = { '': home, rate: root => rate(root), arena, ranked, ladder, guide, me: profile, admin, player: playerPage };
+const routes = { '': home, rate: root => rate(root), train, arena, ranked, ladder, guide, me: profile, admin, player: playerPage };
 let booted = false, gen = 0;
 async function route() {
   if (booted) return pixelWipe(render);
@@ -95,7 +96,7 @@ async function home(root) {
     <div class="copy">
       <h1 class="mega split">Move like the greats.</h1>
       <p class="lede" style="margin-top:22px">Do ${MOVE_IDS.length} GOATA movements on camera. GOATA GPT scores every rule and gives you one GOATA rating out of 100.</p>
-      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a></div>
+      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a><a class="pill xl" href="#/train">Free GOATA training</a></div>
       ${RANKED_OPEN ? '' : '<a class="soon-line" href="#/ranked"><span class="soon-tag">SOON</span>Ranked GOATA battles</a>'}
     </div>
     ${athletes.length ? `<aside class="board"><div class="who" id="bWho"></div><div class="what" id="bWhat"></div><div class="rows" id="bRows"></div><div class="status" id="bStatus"></div><div class="credit" id="bCredit"></div></aside>
