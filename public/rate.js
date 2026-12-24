@@ -11,6 +11,7 @@ import { synthMove } from '/shared/synth.js';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const KEY = 'goata.rate', N = MOVE_IDS.length;
+const QUICK = 'walk'; // the one movement of a quick rating
 const GET_SET = 5000, READ_FIRST = 5000, READ_NEXT = 7000, LOCK_MS = 1200, TRIES = 3;
 const VIDEO_TYPES = ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
@@ -76,27 +77,29 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
 
   const ev = (step, d = {}) => track('rate', { step, ...d });
   return async function rate(root) {
-    const store = load(), count = Object.keys(store.moves).length;
-    return count === N ? results(root, store) : intro(root, store, count);
+    const store = load();
+    return Object.keys(store.moves).length === N ? results(root, store) : isQuick(store) ? quickResult(root, store) : intro(root, store, Object.keys(store.moves).length);
   };
+  /** Only the quick movement is done, and it has a real score. */
+  function isQuick(store) { return Object.keys(store.moves).length === 1 && !!store.moves[QUICK]?.metrics.length; }
 
   // ---------- start screen ----------
   function intro(root, store, count) {
     root.innerHTML = `<div class="page rate-intro">
       <div class="ri-top"><div>
         <h1 class="big split">How GOATA are you?</h1>
-        <p class="lede" style="margin-top:22px">Do all ${N} GOATA movements in front of your camera. GOATA GPT reads your body, scores every rule and gives you one GOATA rating out of 100.</p>
-        <div style="margin-top:30px"><button class="cta" id="go" type="button"><span class="live" aria-hidden="true"></span>${count ? `Continue, ${count} of ${N} done` : 'Get my rating'}</button></div>
+        <p class="lede" style="margin-top:22px">${count ? `Finish all ${N} GOATA movements to get your full GOATA rating out of 100.` : `Walk away from your phone, turn, and walk back. GOATA GPT reads your body, scores every rule and gives you a score out of 100.`}</p>
+        <div class="ri-go"><button class="cta" id="go" type="button"><span class="live" aria-hidden="true"></span>${count ? `Continue, ${count} of ${N} done` : 'Rate my walk'}</button>${count ? '' : `<button class="pill xl" id="goFull" type="button">Do all ${N} movements</button>`}</div>
         ${count ? '<button class="linkish" id="fresh" type="button">Start over</button>' : ''}
         <div class="err" id="riErr" role="alert"></div>
-        <p class="dim ri-note">Free, about 5 minutes, no sign-in. Your video stays on this device unless you choose to share it at the end.</p>
+        <p class="dim ri-note">${count ? 'Free, no sign-in.' : `The walk takes about a minute. All ${N} take about 5, and you can carry on from your walk. Free, no sign-in.`} Your video stays on this device unless you choose to share it at the end.</p>
       </div><div class="ri-demo" id="demo" role="img" aria-label="Sample of the GOATA GPT analysis"></div></div>
-      <h2 class="mid" style="margin-top:72px">What you’ll do</h2>
+      <h2 class="mid" style="margin-top:72px">The full rating</h2>
       <div class="ri-moves">${MOVE_IDS.map(id => { const d = store.moves[id]; return `<div class="ri-move"><b>${esc(MOVES[id].name)}</b><span class="led ${d ? 'amber' : 'dim'}">${d ? Math.round(d.final) : `${MOVES[id].recordMs / 1000}s`}</span></div>`; }).join('')}</div>
       <div class="pgrid">
         <div class="pcell"><span class="num">3–4 m</span><div class="dim">Prop your phone at hip height and step back until your hips and feet are in the picture. You’ll need room to walk a few steps away and back.</div></div>
         <div class="pcell"><span class="num">0 taps</span><div class="dim">Once you start, it runs itself. Each movement begins when GOATA GPT locks on to your legs, and the next one comes up on its own.</div></div>
-        <div class="pcell"><span class="num" style="color:var(--amber)">!</span><div class="dim">There’s jumping, squatting and lunging. Clear some space, and skip it if you’re injured. This is a game, not medical advice.</div></div>
+        <div class="pcell"><span class="num" style="color:var(--amber)">!</span><div class="dim">The full rating has jumping, squatting and lunging. Clear some space, and skip it if you’re injured. This is a game, not medical advice.</div></div>
       </div>
       <div id="donate"></div>
       ${soon()}</div>`;
@@ -104,7 +107,8 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     const q = s => root.querySelector(s), go = q('#go'), demo = q('#demo');
     let live = true, busy = false;
     on(() => (live = false));
-    const again = (s, n) => { live = false; root.innerHTML = ''; scrollTop(); intro(root, s, n); enhance(root); };
+    const again = (s, n) => { // redraw after a session
+      live = false; root.innerHTML = ''; scrollTop(); intro(root, s, n); enhance(root); };
     (async () => { // the real analysis, looping on made-up clips
       for (let i = 2; live && demo.isConnected; i++) {
         const id = MOVE_IDS[i % N];
@@ -113,20 +117,65 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
       }
     })();
     if (q('#fresh')) q('#fresh').onclick = () => { ev('restart'); const s = newRun(store); save(s); again(s, 0); };
-    go.onclick = async () => {
-      go.disabled = busy = true; q('#riErr').textContent = '';
-      const why = await session(root, MOVE_IDS.filter(id => !store.moves[id]), store);
+    const start = async quick => {
+      go.disabled = busy = true; if (q('#goFull')) q('#goFull').disabled = true; q('#riErr').textContent = '';
+      const why = await session(root, quick ? [QUICK] : MOVE_IDS.filter(id => !store.moves[id]), store, quick);
       if (why === 'gone') return;
+      if (isQuick(store)) { live = false; if (quick) ev('quick_done', { score: Math.round(store.moves[QUICK].final) }); quickResult(root, store, quick, why?.error); return; }
       const n = Object.keys(store.moves).length;
       if (n === N) { live = false; track('finished', { kind: 'rate', read: 1, score: Math.round(overall(store.moves)) }); return results(root, store, true); }
       again(store, n);
+      if (why?.error || why === 'stopped') root.querySelector('#riErr').textContent = why.error || 'No score this time. More light, or the phone further back, usually fixes it.';
+    };
+    go.onclick = () => start(!count);
+    if (q('#goFull')) q('#goFull').onclick = () => start(false);
+  }
+
+  // ---------- quick rating: one movement, then the choice to do the rest ----------
+  function quickResult(root, store, fresh = false, err = '') {
+    const r = store.moves[QUICK], total = r.final, rules = r.metrics.filter(x => x.weight > 1), left = N - 1;
+    const byLoss = rules.filter(x => x.score != null && x.score < 85).sort((x, y) => (100 - y.score) * y.weight - (100 - x.score) * x.weight), low = byLoss[0];
+    const best = rules.filter(x => x.score != null && x.weight >= 8 && x !== low).sort((x, y) => y.score - x.score)[0];
+    root.innerHTML = `<div class="page rate-done">
+      <div class="rd-hero"><h1 class="mid">Your GOATA walk</h1><div class="rd-num" id="rdNum" style="color:${scoreColor(total)}">${fresh ? 0 : Math.round(total)}</div><div class="rd-tier">${esc(r.tier)}</div>
+        <p class="dim">That’s 1 of ${N} movements. Do the other ${left} for your full GOATA rating, about 4 minutes. Your walk score carries over.</p>
+        <div class="rd-acts"><button class="cta" id="more" type="button"><span class="live" aria-hidden="true"></span>Do the other ${left}</button><button class="pill xl" id="share" type="button">Share my walk</button></div>
+        <div class="err" id="rdErr" role="alert">${esc(err)}</div></div>
+      <div class="rd-two">${best ? `<div class="glass pcard"><div class="pix v">MOST GOATA</div><h2 class="mid">${esc(best.label)}</h2><p class="dim">You scored ${best.score}.</p></div>` : ''}
+        ${low ? `<div class="glass pcard"><div class="pix c">FIX FIRST</div><h2 class="mid">${esc(low.label)}</h2><p class="dim">You scored ${low.score}. ${esc(low.cue)}</p><a class="pill sm" style="margin-top:16px" href="#/train?fix=${esc(low.key)}">Train it</a></div>` : ''}</div>
+      <div class="glass pcard" style="margin-top:14px"><h2 class="mid">Rule by rule</h2>
+        ${rules.map(x => `<div class="metric"><div class="top2"><span>${esc(x.label)}</span><span>${x.score ?? '--'}</span></div><div class="bar"><i class="${x.score == null || x.score < 50 ? 'low' : x.score < 75 ? 'mid' : ''}" data-w="${x.score ?? 0}"></i></div></div>`).join('')}
+        <div class="rd-b" style="margin-top:20px"><button class="pill sm" id="redo" type="button">Redo my walk</button>${clips.has(QUICK) ? '<button class="pill sm" id="clip" type="button">Save clip</button>' : ''}</div></div>
+      ${soon()}</div>`;
+    const q = s => root.querySelector(s), btns = [...root.querySelectorAll('button')], busy = v => btns.forEach(b => (b.disabled = v));
+    scrollTop(); animateResults(root); if (fresh) countUp(q('#rdNum'), Math.round(total), 1600);
+    q('#share').onclick = async () => {
+      busy(true); q('#rdErr').textContent = ''; ev('quick_share');
+      try { await saveFile(await shareCard(rules.slice(0, 8).map(x => [x.label, x.score ?? 0]), total, r.tier, 'My GOATA walk'), 'goata-walk.png'); } catch { q('#rdErr').textContent = 'Couldn’t make the image. Try again.'; }
+      busy(false);
+    };
+    if (q('#clip')) q('#clip').onclick = () => { ev('clip', { move: QUICK }); const c = clips.get(QUICK); saveFile(c.blob, `goata-walk.${c.type === 'video/mp4' ? 'mp4' : 'webm'}`); };
+    q('#redo').onclick = async () => {
+      busy(true); ev('redo', { move: QUICK });
+      const before = store.moves[QUICK], why = await session(root, [QUICK], store, true);
+      if (why === 'gone') return;
+      quickResult(root, store, why === 'done' && store.moves[QUICK] !== before, why?.error || (why === 'done' && store.moves[QUICK] === before ? 'Your earlier walk was better, so it stays.' : ''));
+    };
+    q('#more').onclick = async () => {
+      busy(true); ev('quick_more');
+      const why = await session(root, MOVE_IDS.filter(id => !store.moves[id]), store);
+      if (why === 'gone') return;
+      const n = Object.keys(store.moves).length;
+      if (n === N) { track('finished', { kind: 'rate', read: 1, score: Math.round(overall(store.moves)) }); return results(root, store, true); }
+      if (n === 1) return quickResult(root, store, false, why?.error);
+      root.innerHTML = ''; scrollTop(); intro(root, store, n); enhance(root);
       if (why?.error) q('#riErr').textContent = why.error;
     };
   }
 
   // ---------- the hands-free session ----------
-  /** Runs the listed movements full screen. Returns 'done', 'quit', 'gone' (left the page) or { error }. */
-  async function session(root, ids, store) {
+  /** Runs the listed movements full screen. Returns 'done', 'quit', 'gone' (left the page), 'stopped' (quick rating given up) or { error }. */
+  async function session(root, ids, store, quick = false) {
     let stream, left = false; on(() => (left = true)); // they can leave while the browser is still asking for the camera
     const phone = matchMedia('(pointer: coarse)').matches;
     if (phone) document.documentElement.requestFullscreen?.().catch(() => {}); // hides the browser bars where allowed; must follow the tap
@@ -138,12 +187,12 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
         : e.name === 'NotFoundError' ? 'No camera found on this device. Open goatagpt.com on your phone.' : 'The camera is blocked. Allow camera access for this site, then try again.' };
     }
     if (left) { stream.getTracks().forEach(t => t.stop()); unfull(); return 'gone'; }
-    track('play', { kind: 'rate' });
+    track('play', { kind: 'rate' }); if (quick) ev('quick');
     const el = Object.assign(document.createElement('div'), { className: 'rt' });
     el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'GOATA rating session');
     el.innerHTML = `<header class="rt-head"><div class="rt-now"><small></small><b>Loading</b></div>
         <div class="rt-tools"><button class="pill sm rt-pause" type="button">Pause</button><button class="pill sm rt-quit" type="button">Exit</button></div>
-        <div class="rt-segs">${MOVE_IDS.map(id => `<i data-seg="${id}"></i>`).join('')}</div></header>
+        ${quick ? '' : `<div class="rt-segs">${MOVE_IDS.map(id => `<i data-seg="${id}"></i>`).join('')}</div>`}</header>
       <div class="rt-tile"><video autoplay muted playsinline class="mirror"></video><canvas class="rt-hud"></canvas><canvas class="rt-fx"></canvas><div class="rt-over"></div></div>
       <p class="rt-say" role="status"></p><aside class="rt-side"><div class="rt-reps"><b>0</b><span></span></div><div class="rt-rules"></div></aside>`;
     const behind = [...document.body.children].filter(x => !x.inert); behind.forEach(x => (x.inert = true));
@@ -189,7 +238,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
             if (!store.moves[id] || r.final >= store.moves[id].final || !(await points.get(id))) keep(id, r);
             break;
           }
-          if ((r === 'blocked' || ++tries % TRIES === 0) && (await askSkip(id)) === false) { ev('skip', { move: id }); skipped = true; store.moves[id] ||= { final: 0, tier: 'Skipped', metrics: [] }; store.run ||= uuid(); save(store); break; }
+          if ((r === 'blocked' || ++tries % TRIES === 0) && (await askSkip(id)) === false) { if (quick) { ev('exit', { move: id, how: 'could not be read', done: 0 }); return 'stopped'; } ev('skip', { move: id }); skipped = true; store.moves[id] ||= { final: 0, tier: 'Skipped', metrics: [] }; store.run ||= uuid(); save(store); break; }
         }
         if (!alive()) break;
       }
@@ -220,9 +269,9 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     }
     /** After three failed reads: true = keep trying, false = take a 0. */
     async function askSkip(id) {
-      over.innerHTML = `<div class="rt-msg ask"><b>GOATA GPT can’t read this one</b><span>Try more light, or move the phone back. Or take a 0 for ${esc(MOVES[id].short.toLowerCase())} and carry on.</span>
-        <div class="rt-asks"><button class="pill neon" data-a="1" type="button">Try again</button><button class="pill" data-a="0" type="button">Take the 0</button></div></div>`;
-      say('GOATA GPT can’t read this one. Try again, or take a 0.');
+      over.innerHTML = `<div class="rt-msg ask"><b>GOATA GPT can’t read this one</b><span>Try more light, or move the phone back. ${quick ? 'Or stop here and come back later.' : `Or take a 0 for ${esc(MOVES[id].short.toLowerCase())} and carry on.`}</span>
+        <div class="rt-asks"><button class="pill neon" data-a="1" type="button">Try again</button><button class="pill" data-a="0" type="button">${quick ? 'Stop here' : 'Take the 0'}</button></div></div>`;
+      say(`GOATA GPT can’t read this one. Try again, or ${quick ? 'stop here' : 'take a 0'}.`);
       let pick = null, seen = 0; const t0 = performance.now();
       over.querySelectorAll('[data-a]').forEach(b => (b.onclick = () => (pick = b.dataset.a === '1')));
       while (pick == null && alive()) { // nobody has to walk over: stepping back into view tries again
@@ -234,7 +283,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
 
     async function oneMove(id, first, tries) {
       const m = MOVES[id], side = q('.rt-rules'), reps = q('.rt-reps'); cur = id;
-      q('.rt-now small').textContent = `MOVE ${MOVE_IDS.indexOf(id) + 1} OF ${N}`; q('.rt-now b').textContent = m.name;
+      q('.rt-now small').textContent = quick ? 'QUICK RATING' : `MOVE ${MOVE_IDS.indexOf(id) + 1} OF ${N}`; q('.rt-now b').textContent = m.name;
       el.querySelectorAll('[data-seg]').forEach(s => (s.className = s.dataset.seg === id ? 'now' : store.moves[s.dataset.seg] ? 'done' : ''));
       side.innerHTML = Object.entries(m.rules).sort((x, y) => y[1].weight - x[1].weight).slice(0, 6)
         .map(([key, r]) => `<div class="rt-rule" data-k="${key}"><span>${esc(r.label)}</span><b>--</b><i></i></div>`).join('');
@@ -344,7 +393,7 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
     q('#share').onclick = async () => {
       const b = q('#share'); b.disabled = true; q('#rdErr').textContent = '';
       ev('share');
-      try { await saveFile(await shareCard(mv, total, tier), 'goata-rating.png'); } catch { q('#rdErr').textContent = 'Couldn’t make the image. Try again.'; }
+      try { await saveFile(await shareCard(MOVE_IDS.map(id => [MOVES[id].short, mv[id].final]), total, tier), 'goata-rating.png'); } catch { q('#rdErr').textContent = 'Couldn’t make the image. Try again.'; }
       b.disabled = false;
     };
     let sure = false;
@@ -446,8 +495,8 @@ export function makeRate({ api, on, track, openCamera, animateResults, gate, S }
   }
 }
 
-/** 1080×1920 image for stories: the rating, the tier and every movement. */
-async function shareCard(mv, total, tier) {
+/** 1080×1920 image for stories: the score, the tier and up to 8 rows of [name, score]. */
+async function shareCard(rows, total, tier, title = 'My GOATA rating') {
   await Promise.all(['900 400px Doto', '800 64px Unbounded', '600 40px "Hanken Grotesk"'].map(f => document.fonts.load(f))).catch(() => {});
   const logo = await new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = '/brand/logo.png'; });
   const W = 1080, H = 1920, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), x = c.getContext('2d'), col = scoreColor(total);
@@ -463,13 +512,13 @@ async function shareCard(mv, total, tier) {
   }
   const text = (s, px, py, font, fill, align = 'center') => { x.textAlign = align; x.font = font; x.fillStyle = fill; x.fillText(s, px, py); };
   if (logo) x.drawImage(logo, W / 2 - 260, 130, 520, (520 * logo.height) / logo.width);
-  text('My GOATA rating', W / 2, 400, '800 56px Unbounded, sans-serif', '#E9EEFF');
+  text(title, W / 2, 400, '800 56px Unbounded, sans-serif', '#E9EEFF');
   text(String(Math.round(total)), W / 2, 850, '900 520px Doto, monospace', col);
   text(tier, W / 2, 980, '800 60px Unbounded, sans-serif', '#E9EEFF');
-  MOVE_IDS.forEach((id, i) => {
-    const y = 1110 + i * 78, s = Math.round(mv[id].final);
-    text(MOVES[id].short, 110, y, '600 36px "Hanken Grotesk", sans-serif', '#B9C4E6', 'left');
-    for (let k = 0; k < 20; k++) { x.fillStyle = k < Math.round(s / 5) ? scoreColor(s) : '#0E1D42'; x.fillRect(440 + k * 21, y - 26, 16, 28); }
+  rows.forEach(([name, score], i) => {
+    const y = 1110 + i * 78, s = Math.round(score);
+    text(name, 70, y, '600 36px "Hanken Grotesk", sans-serif', '#B9C4E6', 'left');
+    for (let k = 0; k < 20; k++) { x.fillStyle = k < Math.round(s / 5) ? scoreColor(s) : '#0E1D42'; x.fillRect(480 + k * 20, y - 26, 16, 28); }
     text(String(s), W - 90, y + 4, '900 50px Doto, monospace', scoreColor(s), 'right');
   });
   text('goatagpt.com', W / 2, 1810, '800 44px Unbounded, sans-serif', '#FFB21E');

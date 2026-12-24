@@ -544,3 +544,6 @@ button.cta { border: 0; } .cta:disabled { opacity: .5; cursor: default; }
 .tg-foot .pill { white-space: nowrap; }
 @media (max-width: 700px) { .tg-plan { padding: 18px; } .tg-stats { gap: 24px; } .tg-stats .pill { width: 100%; justify-content: center; } .tg-grid { grid-template-columns: 1fr; } .tg-foot { flex-direction: column; align-items: stretch; } .tg-foot .pill { justify-content: center; } }
 @media (prefers-reduced-motion: reduce) { .tg-card.flash { animation: none; border-color: var(--amber); } }
+
+.ri-go { display: flex; flex-wrap: wrap; gap: 14px; align-items: stretch; margin-top: 30px; }
+@media (max-width: 900px) { .ri-go .pill { width: 100%; justify-content: center; } }

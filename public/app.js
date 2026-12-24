@@ -95,8 +95,8 @@ async function home(root) {
     <canvas id="jbImg"></canvas><div class="shade"></div><canvas id="jbHud"></canvas>
     <div class="copy">
       <h1 class="mega split">Move like the greats.</h1>
-      <p class="lede" style="margin-top:22px">Do ${MOVE_IDS.length} GOATA movements on camera. GOATA GPT scores every rule and gives you one GOATA rating out of 100.</p>
-      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a><a class="pill xl" href="#/train">Free GOATA training</a></div>
+      <p class="lede" style="margin-top:22px">Walk for your phone camera and GOATA GPT scores your form out of 100. Then do all ${MOVE_IDS.length} movements for your full GOATA rating.</p>
+      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get rated in 1 minute</a><a class="pill xl" href="#/train">Free GOATA training</a></div>
       ${RANKED_OPEN ? '' : '<a class="soon-line" href="#/ranked"><span class="soon-tag">SOON</span>Ranked GOATA battles</a>'}
     </div>
     ${athletes.length ? `<aside class="board"><div class="who" id="bWho"></div><div class="what" id="bWhat"></div><div class="rows" id="bRows"></div><div class="status" id="bStatus"></div><div class="credit" id="bCredit"></div></aside>
@@ -122,7 +122,7 @@ async function home(root) {
 
   <section class="final"><div>
     <h2 class="mega" data-reveal>Your move.</h2>
-    <div data-reveal style="--i:2;margin-top:44px"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a></div>
+    <div data-reveal style="--i:2;margin-top:44px"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get rated in 1 minute</a></div>
   </div></section>`;
 
   if (athletes.length) {
@@ -168,7 +168,7 @@ async function ranked(root) {
   root.innerHTML = `<div class="page">
     ${open ? '' : `<div class="soon-hero"><span class="soon-tag">COMING SOON</span><h1 class="mega split">Ranked GOATA battles.</h1>
       <p class="lede">Two players, the same movement, one at a time. GOATA GPT judges whose form is more GOATA, and the winner takes ELO.</p>
-      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get my GOATA rating</a><a class="pill xl" href="#/arena">Play a friend, unranked</a></div></div>`}
+      <div class="row"><a class="cta" href="#/rate"><span class="live" aria-hidden="true"></span>Get rated in 1 minute</a><a class="pill xl" href="#/arena">Play a friend, unranked</a></div></div>`}
     <${h} class="big split">${open ? 'How your rating moves.' : 'How it will work.'}</${h}>
     <p class="lede" style="margin-top:20px">Every ranked GOATA-off is rated with ELO, the system chess and esports use. Beat someone rated above you and you climb fast. Lose to someone below you and it stings.</p>
     <div class="calc">
@@ -605,13 +605,14 @@ async function adminMetrics(days) {
   const none = t => `<p class="dim" style="margin:12px 0 0">${t}</p>`;
   const rt = m.rating || {}, st = k => rt.steps?.[k] || { people: 0, times: 0, byMove: {} }, by = (k, id) => st(k).byMove?.[id] || 0, rs = rt.started || 0;
   const rFunnel = [['Started a rating', rs], ...MOVE_IDS.map((id, i) => [`Scored ${i + 1}. ${esc(MOVES[id].short)}`, by('scored', id), pct(by('scored', id), rs)]),
-    ['Finished all 8', rt.finished || 0, pct(rt.finished || 0, rs)], ['Shared the image', st('share').people, pct(st('share').people, rs)],
+    [`Finished all ${MOVE_IDS.length}`, rt.finished || 0, pct(rt.finished || 0, rs)], ['Shared the image', st('share').people, pct(st('share').people, rs)],
     ['Pressed Save my rating', st('save_click').people, pct(st('save_click').people, rs)], ['Saved to an account', st('saved').people, pct(st('saved').people, rs)],
     ['Sent clips for ghosts', st('donate').people, pct(st('donate').people, rs)]];
+  const qs = st('quick').people, qFunnel = [['Started a quick rating', qs], ...[['quick_done', 'Got their walk score'], ['quick_share', 'Shared it'], ['quick_more', 'Went on to the other movements']].map(([k, l]) => [l, st(k).people, pct(st(k).people, qs)])];
   const exitHow = Object.entries(rt.exitHow || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${esc(k)} ${n}`).join(' · ');
   const rTable = `<div class="mv-table"><div class="mv-tr head"><span>Movement</span><span>In frame</span><span>Scored</span><span>Avg</span><span>Not read · no legs · took 0 · stopped here</span></div>${MOVE_IDS.map(id =>
     `<div class="mv-tr"><span>${esc(MOVES[id].short)}</span><span>${by('framed', id)}</span><span>${by('scored', id)}</span><span>${rt.avg?.[id] ?? '–'}</span><span class="dim">${by('unread', id)} · ${by('blocked', id)} · ${by('skip', id)} · ${by('exit', id)}</span></div>`).join('')}</div>`;
-  $('#metrics').innerHTML = `${box('GOATA RATING · HOW FAR PEOPLE GET (people, not tries)', bars(rFunnel) + rTable + none(rs ? `Why they stopped: ${exitHow || 'nobody stopped early'}. ${st('redo').times} redo${st('redo').times === 1 ? '' : 's'}, ${st('restart').times} start over.` : 'No ratings started yet.'))}
+  $('#metrics').innerHTML = `${box('QUICK RATING · JUST THE WALK (people, not tries)', bars(qFunnel))}${box('GOATA RATING · HOW FAR PEOPLE GET (people, not tries, quick ratings included)', bars(rFunnel) + rTable + none(rs ? `Why they stopped: ${exitHow || 'nobody stopped early'}. ${st('redo').times} redo${st('redo').times === 1 ? '' : 's'}, ${st('restart').times} start over.` : 'No ratings started yet.'))}
   <div class="metrics-grid">
     ${box('FROM VISIT TO MATCH', bars(funnel) + none(`${f.signups} new account${f.signups === 1 ? '' : 's'} (${m.signupsFromGuests} played as a guest first) · ${m.returning} returning visitor${m.returning === 1 ? '' : 's'}`))}
     ${box('WHERE VISITORS COME FROM', m.sources.length ? bars(m.sources.map(x => [esc(x.source), x.visitors])) : none('No visits yet.'))}
